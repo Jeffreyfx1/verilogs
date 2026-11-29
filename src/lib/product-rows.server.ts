@@ -94,7 +94,7 @@ export async function upsertProductRows(products: Product[], sync: string) {
         Number(product.cost) || 0,
         Math.round(Number(product.stock) || 0),
         product.operator,
-        Math.round(Number(product.rate) || 0),
+        Number.isFinite(Number(product.rate)) && Number(product.rate) > 0 ? Number(product.rate) : 0,
         product.rates,
         product.enabled,
         product.validity,

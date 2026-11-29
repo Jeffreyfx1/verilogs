@@ -174,7 +174,7 @@ export function mapFiveSimActivation(body: unknown): LiveNumber {
 function fiveSimPhase(status: string, hasSms: boolean): NumberPhase {
   if (status === "FINISHED") return "completed";
   if (status === "CANCELED" || status === "CANCELLED" || status === "BANNED") return "cancelled";
-  if (status === "TIMEOUT") return "expired";
+  if (status === "TIMEOUT" || status === "EXPIRED") return "expired";
   if (status === "RECEIVED") return hasSms ? "received" : "waiting";
   if (status === "PENDING" || !status) return "waiting";
   return "unknown";
@@ -185,10 +185,11 @@ export function phaseFromStored(order: { status?: string; providerStatus?: strin
   if (provider === "expired" || provider === "timeout") return "expired";
   if (provider === "cancelled" || provider === "canceled" || provider === "banned") return "cancelled";
   if (provider === "completed" || provider === "finished") return "completed";
-  if (order.status === "refunded") return "cancelled";
+  if (order.status === "refunded") return provider === "timeout" || provider === "expired" ? "expired" : "cancelled";
   if (order.status === "completed") return "completed";
   const hasCode = !!(order.code || order.messages?.some((item) => item.code));
-  if (provider === "received" || provider === "viewed" || order.status === "received" || hasCode) return "received";
+  if (provider === "received" || provider === "viewed") return hasCode || order.status === "received" ? "received" : "waiting";
+  if (order.status === "received" || hasCode) return "received";
   return "waiting";
 }
 

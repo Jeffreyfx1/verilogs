@@ -5,6 +5,7 @@ import { NoticeBell } from "@/components/bell";
 import { AnnounceBar } from "@/components/announce-bar";
 import { Glyph, glyph, type GlyphIcon } from "@/components/icons";
 import { isMajorService, ServiceLink, ServiceNavProvider } from "@/components/service-nav";
+import { supportChatUrl } from "@/lib/support-link";
 import { useImportRun } from "@/lib/import-run";
 import { naira } from "@/lib/money";
 import { useStore, useUser } from "@/lib/store";
@@ -31,6 +32,8 @@ export function AppShell({ admin, children }: { admin?: boolean; children: React
   const path = useRouterState({ select: (s) => s.location.pathname });
   const hash = useRouterState({ select: (s) => String(s.location.hash || "").replace(/^#/, "") });
   const search = useRouterState({ select: (s) => s.location.search as { country?: string; kind?: string } });
+  const telegram = useStore((s) => s.settings.telegram);
+  const supportHref = supportChatUrl(telegram);
   const job = useImportRun();
   const [open, setOpen] = useState(false);
   const userId = user?.id || "";
@@ -115,6 +118,13 @@ export function AppShell({ admin, children }: { admin?: boolean; children: React
         {item.label === "Airtime" || item.label === "SMM" || item.label === "Telegram Premium" ? <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-extrabold ${active ? "bg-white text-[#174C70]" : "bg-amber-500 text-white"}`}>Soon</span> : null}
       </>
     );
+    if (item.label === "Support" && !admin) {
+      return (
+        <a href={supportHref} target="_blank" rel="noopener noreferrer" onClick={() => setOpen(false)} className={className}>
+          {body}
+        </a>
+      );
+    }
     if (isMajorService(item.to, item.label)) {
       return (
         <ServiceLink to={item.to} search={item.search} hash={item.hash} onBefore={() => setOpen(false)} className={className}>
@@ -169,9 +179,9 @@ export function AppShell({ admin, children }: { admin?: boolean; children: React
           <div className="rounded-xl bg-paper p-3">
             <p className="text-sm font-semibold">Need help?</p>
             <p className="text-xs text-muted">24/7 support</p>
-            <Link to="/dashboard/support" onClick={() => setOpen(false)} className="mt-2 flex items-center justify-center gap-2 rounded-xl bg-deep py-2 text-sm font-semibold text-on-deep">
+            <a href={supportHref} target="_blank" rel="noopener noreferrer" onClick={() => setOpen(false)} className="mt-2 flex items-center justify-center gap-2 rounded-xl bg-deep py-2 text-sm font-semibold text-on-deep">
               <Glyph icon={glyph.support} className="size-4 text-white" /> Contact
-            </Link>
+            </a>
             <Link to={admin ? "/admin/complaints" : "/dashboard/complaints"} onClick={() => setOpen(false)} className="block text-center text-xs font-semibold text-primary">Complaints</Link>
           </div>
           <button onClick={signOut} className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-sm font-medium text-danger hover:bg-paper">

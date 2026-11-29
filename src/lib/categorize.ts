@@ -548,6 +548,13 @@ function isOperatorMap(node: unknown): node is Record<string, unknown> {
   return kids.length > 0 && kids.every(isOperatorQuote);
 }
 
+function fiveSimSuccessRate(value: unknown) {
+  if (value == null || value === "") return -1;
+  const rate = Number(value);
+  if (!Number.isFinite(rate) || rate <= 0) return -1;
+  return rate;
+}
+
 function pushQuote(rows: Array<Record<string, unknown>>, service: string, country: string, operator: string, rec: Record<string, unknown>, hint: string) {
   const cost = Number(rec.cost ?? rec.Price ?? rec.price ?? 0);
   const count = Number(rec.count ?? rec.Qty ?? rec.qty ?? rec.stock ?? 0);
@@ -568,7 +575,7 @@ function pushQuote(rows: Array<Record<string, unknown>>, service: string, countr
     operator,
     cost,
     count: Math.round(count),
-    rate: rec.rate == null || rec.rate === "" ? -1 : Math.round(Number(rec.rate) || 0),
+    rate: fiveSimSuccessRate(rec.rate),
     rates: windows.filter(([, n]) => Number(n) > 0).map(([label, n]) => `${label} ${Math.round(Number(n))}%`).join(" · "),
     category: String(rec.Category || rec.category || hint || "activation"),
   });

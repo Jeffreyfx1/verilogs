@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Glyph, glyph } from "@/components/icons";
 import { supportAsk, supportFeedback } from "@/lib/shop-fns";
 import { useStore } from "@/lib/store";
+import { supportChatUrl } from "@/lib/support-link";
 import { veraFrame, type VeraFrame } from "@/lib/vera-frame";
 
 const QUICK = ["How do I buy a number?", "How do I fund my wallet?", "How do I make a purchase?", "How do I contact support?"];
@@ -289,7 +290,7 @@ export function SupportBot() {
               <Glyph icon={glyph.send} className="size-4" />
             </button>
           </form>
-          <a href={settings.telegram} target="_blank" rel="noreferrer" className="vera-telegram">Open Telegram channel</a>
+          <a href={supportChatUrl(settings.telegram)} target="_blank" rel="noopener noreferrer" className="vera-telegram">Message support on Telegram</a>
         </div>
       ) : null}
       <button type="button" className="vera-fab" aria-label={open ? "Close Vera" : "Open Vera"} onClick={() => setOpen((v) => !v)}>

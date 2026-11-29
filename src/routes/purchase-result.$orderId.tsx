@@ -83,7 +83,7 @@ function ResultPage() {
             ? await cancelServer1Number({ data: { orderId } })
             : { error: "This number cannot be cancelled from here.", state: null };
       if (res.error) toast.error(res.error);
-      else toast.success(view?.phase === "expired" ? "This number has expired." : "Cancelled. The refund is in your wallet.");
+      else toast.success(("notice" in res && res.notice) || "The number service confirmed it. The refund is in your wallet.");
       if (res.state) adopt(res.state);
       await load(true);
     } catch {
@@ -256,13 +256,14 @@ function NumberCard({ view, error, checking, acting, confirm, now, onCopy, onRef
               ) : null}
             </div>
           ) : (
-            <p className="mt-2 rounded-xl bg-white/10 px-3 py-3 text-sm">{checking ? "Checking for SMS…" : "Waiting for SMS…"}</p>
+            <p className="mt-2 rounded-xl bg-white/10 px-3 py-3 text-sm">{checking ? "Checking for SMS…" : closed ? "No SMS arrived before this number closed." : "Waiting for SMS…"}</p>
           )}
         </div>
         <p className="text-sm"><span className="text-white/70">Status </span><span className="font-extrabold">{status}</span></p>
         {view.status === "refunded" && view.phase === "expired" ? <p className="text-sm text-white/80">This number expired. {naira(view.amount)} was returned to the wallet once.</p> : null}
         {view.status === "refunded" && view.phase !== "expired" ? <p className="text-sm text-white/80">Cancelled. {naira(view.amount)} was returned to the wallet once.</p> : null}
-        {view.phase === "expired" && view.status !== "refunded" ? <p className="text-sm text-white/80">This number has expired.</p> : null}
+        {view.phase === "expired" && view.status !== "refunded" ? <p className="text-sm text-white/80">This number has expired. The wallet is credited only after that refund is confirmed.</p> : null}
+        {view.phase === "cancelled" && view.status !== "refunded" ? <p className="text-sm text-white/80">This number was closed. The wallet is credited only after that refund is confirmed.</p> : null}
         {view.cancellable ? (
           confirm ? (
             <div className="space-y-2 rounded-xl bg-white/10 p-3 text-sm">

@@ -6,6 +6,7 @@ import { AnnounceBar } from "@/components/announce-bar";
 import { CmsHtml } from "@/components/rich-text";
 import { Logo } from "@/components/ui";
 import { publicPage } from "@/lib/cms-fns";
+import { supportChatUrl } from "@/lib/support-link";
 import { useStore, useUser } from "@/lib/store";
 
 const LINKS = [
@@ -108,7 +109,7 @@ export function PublicFooter() {
           <p className="text-sm font-semibold">Help</p>
           <div className="mt-3 flex flex-col gap-2 text-sm">
             <Link to="/faq" className="hover:underline">FAQ</Link>
-            <Link to="/support" className="hover:underline">Support</Link>
+            <a href={supportChatUrl()} target="_blank" rel="noopener noreferrer" className="hover:underline">Support</a>
             <Link to="/help" className="hover:underline">Help</Link>
             <Link to="/how" className="hover:underline">How it works</Link>
             <Link to="/community" className="hover:underline">Community</Link>

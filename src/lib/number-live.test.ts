@@ -104,6 +104,11 @@ test("FiveSim keeps its own statuses and does not finish when an SMS arrives", (
   assert.equal(mapFiveSimActivation({ status: "TIMEOUT" }).phase, "expired");
   assert.equal(mapFiveSimActivation({ status: "CANCELED" }).phase, "cancelled");
   assert.equal(phaseFromStored({ status: "received", providerStatus: "RECEIVED", code: "444" }), "received");
+  assert.equal(phaseFromStored({ status: "waiting", providerStatus: "RECEIVED" }), "waiting");
+  assert.equal(phaseFromStored({ status: "refunded", providerStatus: "TIMEOUT" }), "expired");
+  assert.equal(phaseFromStored({ status: "waiting", providerStatus: "TIMEOUT" }), "expired");
   assert.equal(orderIsOpen({ status: "received", providerStatus: "RECEIVED" }), true);
   assert.equal(orderIsOpen({ status: "waiting", providerStatus: "expired" }), false);
+  assert.equal(orderIsOpen({ status: "refunded", providerStatus: "TIMEOUT" }), false);
+  assert.equal(orderIsOpen({ status: "waiting", providerStatus: "CANCELED" }), false);
 });

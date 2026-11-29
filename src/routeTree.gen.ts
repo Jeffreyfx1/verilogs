@@ -30,11 +30,10 @@ import { Route as AdminIndexRouteImport } from './routes/admin/index'
 import { Route as AdminAirtimeRouteImport } from './routes/admin/airtime'
 import { Route as AdminBrandRouteImport } from './routes/admin/brand'
 import { Route as AdminCatalogRouteImport } from './routes/admin/catalog'
+import { Route as AdminComplaintsRouteImport } from './routes/admin/complaints'
 import { Route as AdminContentRouteImport } from './routes/admin/content'
 import { Route as AdminCustomersRouteImport } from './routes/admin/customers'
 import { Route as AdminDepositsRouteImport } from './routes/admin/deposits'
-import { Route as AdminComplaintsRouteImport } from './routes/admin/complaints'
-import { Route as AdminComplaintsIdRouteImport } from './routes/admin/complaints.$id'
 import { Route as AdminHostingRouteImport } from './routes/admin/hosting'
 import { Route as AdminImportRouteImport } from './routes/admin/import'
 import { Route as AdminLogosRouteImport } from './routes/admin/logos'
@@ -52,7 +51,6 @@ import { Route as DashboardAirtimeRouteImport } from './routes/dashboard/airtime
 import { Route as DashboardAnnouncementsRouteImport } from './routes/dashboard/announcements'
 import { Route as DashboardBillsRouteImport } from './routes/dashboard/bills'
 import { Route as DashboardComplaintsRouteImport } from './routes/dashboard/complaints'
-import { Route as DashboardComplaintsIdRouteImport } from './routes/dashboard/complaints.$id'
 import { Route as DashboardDataRouteImport } from './routes/dashboard/data'
 import { Route as DashboardExtraRouteImport } from './routes/dashboard/extra'
 import { Route as DashboardHistoryRouteImport } from './routes/dashboard/history'
@@ -65,6 +63,7 @@ import { Route as DashboardTelegramRouteImport } from './routes/dashboard/telegr
 import { Route as DashboardVpnRouteImport } from './routes/dashboard/vpn'
 import { Route as DashboardWalletRouteImport } from './routes/dashboard/wallet'
 import { Route as PurchaseResultOrderIdRouteImport } from './routes/purchase-result.$orderId'
+import { Route as AdminComplaintsIdRouteImport } from './routes/admin/complaints.$id'
 import { Route as ApiGetatextWebhookRouteImport } from './routes/api/getatext/webhook'
 import { Route as ApiGoogleCallbackRouteImport } from './routes/api/google/callback'
 import { Route as ApiGoogleStartRouteImport } from './routes/api/google/start'
@@ -72,6 +71,7 @@ import { Route as ApiPaystackWebhookRouteImport } from './routes/api/paystack/we
 import { Route as ApiSiteImageSlotRouteImport } from './routes/api/site-image.$slot'
 import { Route as ApiVeraGeminiCheckRouteImport } from './routes/api/vera/gemini-check'
 import { Route as ApiVeraStreamRouteImport } from './routes/api/vera/stream'
+import { Route as DashboardComplaintsIdRouteImport } from './routes/dashboard/complaints.$id'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -178,6 +178,11 @@ const AdminCatalogRoute = AdminCatalogRouteImport.update({
   path: '/catalog',
   getParentRoute: () => AdminRoute,
 } as any)
+const AdminComplaintsRoute = AdminComplaintsRouteImport.update({
+  id: '/complaints',
+  path: '/complaints',
+  getParentRoute: () => AdminRoute,
+} as any)
 const AdminContentRoute = AdminContentRouteImport.update({
   id: '/content',
   path: '/content',
@@ -191,16 +196,6 @@ const AdminCustomersRoute = AdminCustomersRouteImport.update({
 const AdminDepositsRoute = AdminDepositsRouteImport.update({
   id: '/deposits',
   path: '/deposits',
-  getParentRoute: () => AdminRoute,
-} as any)
-const AdminComplaintsRoute = AdminComplaintsRouteImport.update({
-  id: '/complaints',
-  path: '/complaints',
-  getParentRoute: () => AdminRoute,
-} as any)
-const AdminComplaintsIdRoute = AdminComplaintsIdRouteImport.update({
-  id: '/complaints/$id',
-  path: '/complaints/$id',
   getParentRoute: () => AdminRoute,
 } as any)
 const AdminHostingRoute = AdminHostingRouteImport.update({
@@ -288,11 +283,6 @@ const DashboardComplaintsRoute = DashboardComplaintsRouteImport.update({
   path: '/complaints',
   getParentRoute: () => DashboardRoute,
 } as any)
-const DashboardComplaintsIdRoute = DashboardComplaintsIdRouteImport.update({
-  id: '/complaints/$id',
-  path: '/complaints/$id',
-  getParentRoute: () => DashboardRoute,
-} as any)
 const DashboardDataRoute = DashboardDataRouteImport.update({
   id: '/data',
   path: '/data',
@@ -353,6 +343,11 @@ const PurchaseResultOrderIdRoute = PurchaseResultOrderIdRouteImport.update({
   path: '/purchase-result/$orderId',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AdminComplaintsIdRoute = AdminComplaintsIdRouteImport.update({
+  id: '/$id',
+  path: '/$id',
+  getParentRoute: () => AdminComplaintsRoute,
+} as any)
 const ApiGetatextWebhookRoute = ApiGetatextWebhookRouteImport.update({
   id: '/api/getatext/webhook',
   path: '/api/getatext/webhook',
@@ -388,6 +383,11 @@ const ApiVeraStreamRoute = ApiVeraStreamRouteImport.update({
   path: '/api/vera/stream',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DashboardComplaintsIdRoute = DashboardComplaintsIdRouteImport.update({
+  id: '/$id',
+  path: '/$id',
+  getParentRoute: () => DashboardComplaintsRoute,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -410,11 +410,10 @@ export interface FileRoutesByFullPath {
   '/admin/airtime': typeof AdminAirtimeRoute
   '/admin/brand': typeof AdminBrandRoute
   '/admin/catalog': typeof AdminCatalogRoute
+  '/admin/complaints': typeof AdminComplaintsRouteWithChildren
   '/admin/content': typeof AdminContentRoute
   '/admin/customers': typeof AdminCustomersRoute
   '/admin/deposits': typeof AdminDepositsRoute
-  '/admin/complaints': typeof AdminComplaintsRoute
-  '/admin/complaints/$id': typeof AdminComplaintsIdRoute
   '/admin/hosting': typeof AdminHostingRoute
   '/admin/import': typeof AdminImportRoute
   '/admin/logos': typeof AdminLogosRoute
@@ -430,8 +429,7 @@ export interface FileRoutesByFullPath {
   '/dashboard/airtime': typeof DashboardAirtimeRoute
   '/dashboard/announcements': typeof DashboardAnnouncementsRoute
   '/dashboard/bills': typeof DashboardBillsRoute
-  '/dashboard/complaints': typeof DashboardComplaintsRoute
-  '/dashboard/complaints/$id': typeof DashboardComplaintsIdRoute
+  '/dashboard/complaints': typeof DashboardComplaintsRouteWithChildren
   '/dashboard/data': typeof DashboardDataRoute
   '/dashboard/extra': typeof DashboardExtraRoute
   '/dashboard/history': typeof DashboardHistoryRoute
@@ -446,6 +444,7 @@ export interface FileRoutesByFullPath {
   '/purchase-result/$orderId': typeof PurchaseResultOrderIdRoute
   '/admin/': typeof AdminIndexRoute
   '/dashboard/': typeof DashboardIndexRoute
+  '/admin/complaints/$id': typeof AdminComplaintsIdRoute
   '/api/getatext/webhook': typeof ApiGetatextWebhookRoute
   '/api/google/callback': typeof ApiGoogleCallbackRoute
   '/api/google/start': typeof ApiGoogleStartRoute
@@ -453,6 +452,7 @@ export interface FileRoutesByFullPath {
   '/api/site-image/$slot': typeof ApiSiteImageSlotRoute
   '/api/vera/gemini-check': typeof ApiVeraGeminiCheckRoute
   '/api/vera/stream': typeof ApiVeraStreamRoute
+  '/dashboard/complaints/$id': typeof DashboardComplaintsIdRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -473,11 +473,10 @@ export interface FileRoutesByTo {
   '/admin/airtime': typeof AdminAirtimeRoute
   '/admin/brand': typeof AdminBrandRoute
   '/admin/catalog': typeof AdminCatalogRoute
+  '/admin/complaints': typeof AdminComplaintsRouteWithChildren
   '/admin/content': typeof AdminContentRoute
   '/admin/customers': typeof AdminCustomersRoute
   '/admin/deposits': typeof AdminDepositsRoute
-  '/admin/complaints': typeof AdminComplaintsRoute
-  '/admin/complaints/$id': typeof AdminComplaintsIdRoute
   '/admin/hosting': typeof AdminHostingRoute
   '/admin/import': typeof AdminImportRoute
   '/admin/logos': typeof AdminLogosRoute
@@ -493,8 +492,7 @@ export interface FileRoutesByTo {
   '/dashboard/airtime': typeof DashboardAirtimeRoute
   '/dashboard/announcements': typeof DashboardAnnouncementsRoute
   '/dashboard/bills': typeof DashboardBillsRoute
-  '/dashboard/complaints': typeof DashboardComplaintsRoute
-  '/dashboard/complaints/$id': typeof DashboardComplaintsIdRoute
+  '/dashboard/complaints': typeof DashboardComplaintsRouteWithChildren
   '/dashboard/data': typeof DashboardDataRoute
   '/dashboard/extra': typeof DashboardExtraRoute
   '/dashboard/history': typeof DashboardHistoryRoute
@@ -509,6 +507,7 @@ export interface FileRoutesByTo {
   '/purchase-result/$orderId': typeof PurchaseResultOrderIdRoute
   '/admin': typeof AdminIndexRoute
   '/dashboard': typeof DashboardIndexRoute
+  '/admin/complaints/$id': typeof AdminComplaintsIdRoute
   '/api/getatext/webhook': typeof ApiGetatextWebhookRoute
   '/api/google/callback': typeof ApiGoogleCallbackRoute
   '/api/google/start': typeof ApiGoogleStartRoute
@@ -516,6 +515,7 @@ export interface FileRoutesByTo {
   '/api/site-image/$slot': typeof ApiSiteImageSlotRoute
   '/api/vera/gemini-check': typeof ApiVeraGeminiCheckRoute
   '/api/vera/stream': typeof ApiVeraStreamRoute
+  '/dashboard/complaints/$id': typeof DashboardComplaintsIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -539,11 +539,10 @@ export interface FileRoutesById {
   '/admin/airtime': typeof AdminAirtimeRoute
   '/admin/brand': typeof AdminBrandRoute
   '/admin/catalog': typeof AdminCatalogRoute
+  '/admin/complaints': typeof AdminComplaintsRouteWithChildren
   '/admin/content': typeof AdminContentRoute
   '/admin/customers': typeof AdminCustomersRoute
   '/admin/deposits': typeof AdminDepositsRoute
-  '/admin/complaints': typeof AdminComplaintsRoute
-  '/admin/complaints/$id': typeof AdminComplaintsIdRoute
   '/admin/hosting': typeof AdminHostingRoute
   '/admin/import': typeof AdminImportRoute
   '/admin/logos': typeof AdminLogosRoute
@@ -559,8 +558,7 @@ export interface FileRoutesById {
   '/dashboard/airtime': typeof DashboardAirtimeRoute
   '/dashboard/announcements': typeof DashboardAnnouncementsRoute
   '/dashboard/bills': typeof DashboardBillsRoute
-  '/dashboard/complaints': typeof DashboardComplaintsRoute
-  '/dashboard/complaints/$id': typeof DashboardComplaintsIdRoute
+  '/dashboard/complaints': typeof DashboardComplaintsRouteWithChildren
   '/dashboard/data': typeof DashboardDataRoute
   '/dashboard/extra': typeof DashboardExtraRoute
   '/dashboard/history': typeof DashboardHistoryRoute
@@ -575,6 +573,7 @@ export interface FileRoutesById {
   '/purchase-result/$orderId': typeof PurchaseResultOrderIdRoute
   '/admin/': typeof AdminIndexRoute
   '/dashboard/': typeof DashboardIndexRoute
+  '/admin/complaints/$id': typeof AdminComplaintsIdRoute
   '/api/getatext/webhook': typeof ApiGetatextWebhookRoute
   '/api/google/callback': typeof ApiGoogleCallbackRoute
   '/api/google/start': typeof ApiGoogleStartRoute
@@ -582,6 +581,7 @@ export interface FileRoutesById {
   '/api/site-image/$slot': typeof ApiSiteImageSlotRoute
   '/api/vera/gemini-check': typeof ApiVeraGeminiCheckRoute
   '/api/vera/stream': typeof ApiVeraStreamRoute
+  '/dashboard/complaints/$id': typeof DashboardComplaintsIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -606,10 +606,10 @@ export interface FileRouteTypes {
     | '/admin/airtime'
     | '/admin/brand'
     | '/admin/catalog'
+    | '/admin/complaints'
     | '/admin/content'
     | '/admin/customers'
-    | '/admin/complaints'
-    | '/admin/complaints/$id'
+    | '/admin/deposits'
     | '/admin/hosting'
     | '/admin/import'
     | '/admin/logos'
@@ -626,7 +626,6 @@ export interface FileRouteTypes {
     | '/dashboard/announcements'
     | '/dashboard/bills'
     | '/dashboard/complaints'
-    | '/dashboard/complaints/$id'
     | '/dashboard/data'
     | '/dashboard/extra'
     | '/dashboard/history'
@@ -641,6 +640,7 @@ export interface FileRouteTypes {
     | '/purchase-result/$orderId'
     | '/admin/'
     | '/dashboard/'
+    | '/admin/complaints/$id'
     | '/api/getatext/webhook'
     | '/api/google/callback'
     | '/api/google/start'
@@ -648,6 +648,7 @@ export interface FileRouteTypes {
     | '/api/site-image/$slot'
     | '/api/vera/gemini-check'
     | '/api/vera/stream'
+    | '/dashboard/complaints/$id'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -668,10 +669,10 @@ export interface FileRouteTypes {
     | '/admin/airtime'
     | '/admin/brand'
     | '/admin/catalog'
+    | '/admin/complaints'
     | '/admin/content'
     | '/admin/customers'
-    | '/admin/complaints'
-    | '/admin/complaints/$id'
+    | '/admin/deposits'
     | '/admin/hosting'
     | '/admin/import'
     | '/admin/logos'
@@ -688,7 +689,6 @@ export interface FileRouteTypes {
     | '/dashboard/announcements'
     | '/dashboard/bills'
     | '/dashboard/complaints'
-    | '/dashboard/complaints/$id'
     | '/dashboard/data'
     | '/dashboard/extra'
     | '/dashboard/history'
@@ -703,6 +703,7 @@ export interface FileRouteTypes {
     | '/purchase-result/$orderId'
     | '/admin'
     | '/dashboard'
+    | '/admin/complaints/$id'
     | '/api/getatext/webhook'
     | '/api/google/callback'
     | '/api/google/start'
@@ -710,6 +711,7 @@ export interface FileRouteTypes {
     | '/api/site-image/$slot'
     | '/api/vera/gemini-check'
     | '/api/vera/stream'
+    | '/dashboard/complaints/$id'
   id:
     | '__root__'
     | '/'
@@ -732,10 +734,10 @@ export interface FileRouteTypes {
     | '/admin/airtime'
     | '/admin/brand'
     | '/admin/catalog'
+    | '/admin/complaints'
     | '/admin/content'
     | '/admin/customers'
-    | '/admin/complaints'
-    | '/admin/complaints/$id'
+    | '/admin/deposits'
     | '/admin/hosting'
     | '/admin/import'
     | '/admin/logos'
@@ -752,7 +754,6 @@ export interface FileRouteTypes {
     | '/dashboard/announcements'
     | '/dashboard/bills'
     | '/dashboard/complaints'
-    | '/dashboard/complaints/$id'
     | '/dashboard/data'
     | '/dashboard/extra'
     | '/dashboard/history'
@@ -767,6 +768,7 @@ export interface FileRouteTypes {
     | '/purchase-result/$orderId'
     | '/admin/'
     | '/dashboard/'
+    | '/admin/complaints/$id'
     | '/api/getatext/webhook'
     | '/api/google/callback'
     | '/api/google/start'
@@ -774,6 +776,7 @@ export interface FileRouteTypes {
     | '/api/site-image/$slot'
     | '/api/vera/gemini-check'
     | '/api/vera/stream'
+    | '/dashboard/complaints/$id'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -953,6 +956,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminCatalogRouteImport
       parentRoute: typeof AdminRoute
     }
+    '/admin/complaints': {
+      id: '/admin/complaints'
+      path: '/complaints'
+      fullPath: '/admin/complaints'
+      preLoaderRoute: typeof AdminComplaintsRouteImport
+      parentRoute: typeof AdminRoute
+    }
     '/admin/content': {
       id: '/admin/content'
       path: '/content'
@@ -972,20 +982,6 @@ declare module '@tanstack/react-router' {
       path: '/deposits'
       fullPath: '/admin/deposits'
       preLoaderRoute: typeof AdminDepositsRouteImport
-      parentRoute: typeof AdminRoute
-    }
-    '/admin/complaints': {
-      id: '/admin/complaints'
-      path: '/complaints'
-      fullPath: '/admin/complaints'
-      preLoaderRoute: typeof AdminComplaintsRouteImport
-      parentRoute: typeof AdminRoute
-    }
-    '/admin/complaints/$id': {
-      id: '/admin/complaints/$id'
-      path: '/complaints/$id'
-      fullPath: '/admin/complaints/$id'
-      preLoaderRoute: typeof AdminComplaintsIdRouteImport
       parentRoute: typeof AdminRoute
     }
     '/admin/hosting': {
@@ -1107,13 +1103,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DashboardComplaintsRouteImport
       parentRoute: typeof DashboardRoute
     }
-    '/dashboard/complaints/$id': {
-      id: '/dashboard/complaints/$id'
-      path: '/complaints/$id'
-      fullPath: '/dashboard/complaints/$id'
-      preLoaderRoute: typeof DashboardComplaintsIdRouteImport
-      parentRoute: typeof DashboardRoute
-    }
     '/dashboard/data': {
       id: '/dashboard/data'
       path: '/data'
@@ -1198,6 +1187,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof PurchaseResultOrderIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/admin/complaints/$id': {
+      id: '/admin/complaints/$id'
+      path: '/$id'
+      fullPath: '/admin/complaints/$id'
+      preLoaderRoute: typeof AdminComplaintsIdRouteImport
+      parentRoute: typeof AdminComplaintsRoute
+    }
     '/api/getatext/webhook': {
       id: '/api/getatext/webhook'
       path: '/api/getatext/webhook'
@@ -1247,18 +1243,36 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiVeraStreamRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/dashboard/complaints/$id': {
+      id: '/dashboard/complaints/$id'
+      path: '/$id'
+      fullPath: '/dashboard/complaints/$id'
+      preLoaderRoute: typeof DashboardComplaintsIdRouteImport
+      parentRoute: typeof DashboardComplaintsRoute
+    }
   }
 }
+
+interface AdminComplaintsRouteChildren {
+  AdminComplaintsIdRoute: typeof AdminComplaintsIdRoute
+}
+
+const AdminComplaintsRouteChildren: AdminComplaintsRouteChildren = {
+  AdminComplaintsIdRoute: AdminComplaintsIdRoute,
+}
+
+const AdminComplaintsRouteWithChildren = AdminComplaintsRoute._addFileChildren(
+  AdminComplaintsRouteChildren,
+)
 
 interface AdminRouteChildren {
   AdminAirtimeRoute: typeof AdminAirtimeRoute
   AdminBrandRoute: typeof AdminBrandRoute
   AdminCatalogRoute: typeof AdminCatalogRoute
+  AdminComplaintsRoute: typeof AdminComplaintsRouteWithChildren
   AdminContentRoute: typeof AdminContentRoute
   AdminCustomersRoute: typeof AdminCustomersRoute
   AdminDepositsRoute: typeof AdminDepositsRoute
-  AdminComplaintsRoute: typeof AdminComplaintsRoute
-  AdminComplaintsIdRoute: typeof AdminComplaintsIdRoute
   AdminHostingRoute: typeof AdminHostingRoute
   AdminImportRoute: typeof AdminImportRoute
   AdminLogosRoute: typeof AdminLogosRoute
@@ -1278,11 +1292,10 @@ const AdminRouteChildren: AdminRouteChildren = {
   AdminAirtimeRoute: AdminAirtimeRoute,
   AdminBrandRoute: AdminBrandRoute,
   AdminCatalogRoute: AdminCatalogRoute,
+  AdminComplaintsRoute: AdminComplaintsRouteWithChildren,
   AdminContentRoute: AdminContentRoute,
   AdminCustomersRoute: AdminCustomersRoute,
   AdminDepositsRoute: AdminDepositsRoute,
-  AdminComplaintsRoute: AdminComplaintsRoute,
-  AdminComplaintsIdRoute: AdminComplaintsIdRoute,
   AdminHostingRoute: AdminHostingRoute,
   AdminImportRoute: AdminImportRoute,
   AdminLogosRoute: AdminLogosRoute,
@@ -1300,12 +1313,22 @@ const AdminRouteChildren: AdminRouteChildren = {
 
 const AdminRouteWithChildren = AdminRoute._addFileChildren(AdminRouteChildren)
 
+interface DashboardComplaintsRouteChildren {
+  DashboardComplaintsIdRoute: typeof DashboardComplaintsIdRoute
+}
+
+const DashboardComplaintsRouteChildren: DashboardComplaintsRouteChildren = {
+  DashboardComplaintsIdRoute: DashboardComplaintsIdRoute,
+}
+
+const DashboardComplaintsRouteWithChildren =
+  DashboardComplaintsRoute._addFileChildren(DashboardComplaintsRouteChildren)
+
 interface DashboardRouteChildren {
   DashboardAirtimeRoute: typeof DashboardAirtimeRoute
   DashboardAnnouncementsRoute: typeof DashboardAnnouncementsRoute
   DashboardBillsRoute: typeof DashboardBillsRoute
-  DashboardComplaintsRoute: typeof DashboardComplaintsRoute
-  DashboardComplaintsIdRoute: typeof DashboardComplaintsIdRoute
+  DashboardComplaintsRoute: typeof DashboardComplaintsRouteWithChildren
   DashboardDataRoute: typeof DashboardDataRoute
   DashboardExtraRoute: typeof DashboardExtraRoute
   DashboardHistoryRoute: typeof DashboardHistoryRoute
@@ -1324,8 +1347,7 @@ const DashboardRouteChildren: DashboardRouteChildren = {
   DashboardAirtimeRoute: DashboardAirtimeRoute,
   DashboardAnnouncementsRoute: DashboardAnnouncementsRoute,
   DashboardBillsRoute: DashboardBillsRoute,
-  DashboardComplaintsRoute: DashboardComplaintsRoute,
-  DashboardComplaintsIdRoute: DashboardComplaintsIdRoute,
+  DashboardComplaintsRoute: DashboardComplaintsRouteWithChildren,
   DashboardDataRoute: DashboardDataRoute,
   DashboardExtraRoute: DashboardExtraRoute,
   DashboardHistoryRoute: DashboardHistoryRoute,

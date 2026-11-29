@@ -973,39 +973,80 @@ async function fiveSimCall(key: string, path: string) {
 }
 
 async function applyFiveSim(doc: Data, orderId: string, pulled: { phone: string; status: string; messages: { at: string; sender: string; text: string; code: string }[]; expiresAt?: string }) {
-  const { mapFiveSimStatus } = await import("@/lib/fivesim-status");
+  const { fiveSimRefundDecision, mapFiveSimStatus } = await import("@/lib/fivesim-status");
   const { mergeMessages } = await import("@/lib/fulfilment");
   const order = doc.orders.find((item) => item.id === orderId);
   if (!order) return doc;
-  const next = mapFiveSimStatus(pulled.status, pulled.messages.length > 0);
-  if (next === "unknown") return doc;
+  const decision = fiveSimRefundDecision(order.status, pulled.status);
+  if (decision === "ambiguous") return doc;
   const messages = mergeMessages(order.messages || [], pulled.messages);
-  const code = messages.map((item) => item.code).filter(Boolean).pop() || (next === "waiting" ? "" : order.code);
-  const status: Order["status"] = next === "waiting" ? "waiting" : next;
-  const updated = {
-    ...order,
-    phone: pulled.phone || order.phone,
-    code,
-    messages,
-    providerStatus: pulled.status || order.providerStatus,
-    expiresAt: pulled.expiresAt || order.expiresAt || "",
-    status,
-  };
-  let nextDoc = { ...doc, orders: doc.orders.map((item) => item.id === orderId ? updated : item) };
-  if (status === "refunded" && order.status !== "refunded") {
-    const moved = await creditBalance(order.userId, order.amount, "refund:" + order.id, "Refund · " + order.title, "refund");
-    nextDoc = {
-      ...nextDoc,
-      users: nextDoc.users.map((user) => user.id === order.userId ? { ...user, balance: moved.balance } : user),
-    };
-    await reverseReferral(order.userId, order.id);
+  const code = messages.map((item) => item.code).filter(Boolean).pop() || order.code || "";
+  const phone = pulled.phone || order.phone;
+  const expiresAt = pulled.expiresAt || order.expiresAt || "";
+  const providerStatus = pulled.status || order.providerStatus || "";
+  const patch = (item: Order) => item.id === orderId ? { ...item, phone, code, messages, providerStatus, expiresAt } : item;
+  if (decision === "skip") {
+    const again = fiveSimRefundDecision("waiting", pulled.status);
+    const closed = { ...doc, orders: doc.orders.map(patch) };
+    if (again === "refund_expired" || again === "refund_cancelled") return settleFiveSimRefund(closed, order, again);
+    return closed;
   }
-  return nextDoc;
+  if (decision === "complete") {
+    return { ...doc, orders: doc.orders.map((item) => item.id === orderId ? { ...patch(item), status: "completed" as const } : item) };
+  }
+  if (decision === "keep") {
+    const mapped = mapFiveSimStatus(pulled.status, pulled.messages.length > 0);
+    const status: Order["status"] = mapped === "received" ? "received" : order.status === "received" && mapped === "waiting" ? "waiting" : order.status === "received" ? "received" : "waiting";
+    return { ...doc, orders: doc.orders.map((item) => item.id === orderId ? { ...patch(item), status } : item) };
+  }
+  return settleFiveSimRefund({ ...doc, orders: doc.orders.map(patch) }, order, decision);
+}
+
+function noted(doc: Data, userId: string, title: string, href: string) {
+  return (doc.notifications || []).some((note) => note.userId === userId && note.title === title && note.href === href);
+}
+
+async function settleFiveSimRefund(doc: Data, order: Order, decision: "refund_expired" | "refund_cancelled") {
+  const href = `/purchase-result/${order.id}`;
+  const current = doc.orders.find((item) => item.id === order.id) || order;
+  const moved = await creditBalance(order.userId, order.amount, "refund:" + order.id, "Refund · " + order.title, "refund");
+  if (!moved.ok) {
+    const title = "Refund needs a check";
+    if (noted(doc, order.userId, title, href)) return doc;
+    return pushShopNote(doc, order.userId, title, `${order.title} closed at the number service, but the wallet credit was not confirmed. It was not marked refunded.`, href);
+  }
+  const amount = `₦${Math.round(order.amount).toLocaleString("en-NG")}`;
+  const title = decision === "refund_expired" ? "Number expired" : "Number cancelled";
+  const body = decision === "refund_expired"
+    ? `${order.title} expired. ${amount} was returned to your wallet.`
+    : `${order.title} was cancelled. ${amount} was returned to your wallet.`;
+  const txnId = "txn_refund_" + order.id;
+  const hadTxn = doc.txns.some((txn) => txn.id === txnId);
+  let next: Data = {
+    ...doc,
+    orders: doc.orders.map((item) => item.id === order.id ? { ...current, status: "refunded" as const, gain: 0 } : item),
+    users: doc.users.map((user) => user.id === order.userId ? { ...user, balance: moved.balance } : user),
+    txns: hadTxn ? doc.txns : [{ id: txnId, userId: order.userId, kind: "refund" as const, amount: order.amount, note: "Refund · " + order.title, createdAt: moved.applied || order.status !== "refunded" ? new Date().toISOString() : (order.createdAt || new Date().toISOString()) }, ...doc.txns],
+  };
+  if (moved.applied || (order.status !== "refunded" && !hadTxn)) next = pushShopNote(next, order.userId, title, body, href);
+  try {
+    if (moved.applied || order.status !== "refunded") await reverseReferral(order.userId, order.id);
+  } catch (err) {
+    console.error("referral reversal skipped", err instanceof Error ? err.message : err);
+  }
+  return next;
+}
+
+function needsProviderSync(order: { id?: string; status?: string }, doc?: { txns: { id: string }[] }) {
+  if (order.status === "completed") return false;
+  if (order.status !== "refunded") return true;
+  if (!doc || !order.id) return false;
+  return !doc.txns.some((txn) => txn.id === `txn_refund_${order.id}`);
 }
 
 async function syncServer1Order(doc: Data, orderId: string) {
   const order = doc.orders.find((item) => item.id === orderId);
-  if (!order || !isServer1Number(order) || !orderIsOpen(order)) return doc;
+  if (!order || !isServer1Number(order) || !needsProviderSync(order, doc)) return doc;
   const provider = server1Provider(doc);
   const key = provider ? await readProviderKey(provider.id) : "";
   const ref = String(order.providerOrderId || "").replace(/[^\d]/g, "");
@@ -1130,19 +1171,30 @@ export async function cancelUsaNumber(orderId: string) {
     return { error: "The number service did not confirm the cancellation. Nothing was refunded.", state: projectShop(currentDoc, session.userId, session.draft) };
   }
   const moved = await creditBalance(order.userId, order.amount, "refund:" + order.id, "Refund · " + order.title, "refund");
-  const data = {
+  if (!moved.ok) {
+    await saveDoc(currentDoc);
+    return { error: "The number service cancelled it, but the wallet credit was not confirmed. Nothing was marked refunded.", state: projectShop(currentDoc, session.userId, session.draft) };
+  }
+  let data = {
     ...currentDoc,
     orders: currentDoc.orders.map((item) => item.id === order.id ? { ...item, status: "refunded" as const, providerStatus: "cancelled", gain: 0 } : item),
     users: currentDoc.users.map((user) => user.id === order.userId ? { ...user, balance: moved.balance } : user),
+    txns: [{ id: "txn_refund_" + order.id, userId: order.userId, kind: "refund" as const, amount: order.amount, note: "Refund · " + order.title, createdAt: new Date().toISOString() }, ...currentDoc.txns.filter((txn) => txn.id !== "txn_refund_" + order.id)],
   };
+  if (moved.applied) {
+    data = pushShopNote(data, order.userId, "Number cancelled", `${order.title} was cancelled. ₦${Math.round(order.amount).toLocaleString("en-NG")} was returned to your wallet.`, `/purchase-result/${order.id}`);
+  }
   await reverseReferral(order.userId, order.id);
   await saveDoc(data);
-  return { error: null as string | null, state: projectShop(data, session.userId, session.draft) };
+  return { error: null as string | null, state: projectShop(data, session.userId, session.draft), notice: "Cancelled. The refund is in your wallet." };
 }
 
 export async function syncServer1Numbers(doc: Data) {
   let next = doc;
-  const waiting = doc.orders.filter((order) => isServer1Number(order) && orderIsOpen(order)).slice(0, 20);
+  const server1 = doc.orders.filter((order) => isServer1Number(order));
+  const live = server1.filter((order) => order.status !== "completed" && order.status !== "refunded");
+  const backfill = server1.filter((order) => order.status === "refunded" && /timeout|expired|cancel|banned/i.test(order.providerStatus || "") && /\d/.test(String(order.providerOrderId || "")) && !doc.txns.some((txn) => txn.id === `txn_refund_${order.id}`));
+  const waiting = [...live, ...backfill].slice(0, 20);
   for (const order of waiting) next = await syncServer1Order(next, order.id);
   return next;
 }
@@ -1194,7 +1246,9 @@ export async function cancelServer1Number(orderId: string) {
   if (decision === "already_canceled") {
     const synced = await applyFiveSim(doc, order.id, current);
     await saveDoc(synced);
-    return { error: null, state: projectShop(synced, session.userId, session.draft) };
+    const saved = synced.orders.find((item) => item.id === order.id);
+    if (saved?.status !== "refunded" && order.status !== "refunded") return { error: "The number service already closed this order, but the wallet credit was not confirmed.", state: projectShop(synced, session.userId, session.draft) };
+    return { error: null, state: projectShop(synced, session.userId, session.draft), notice: "The number service confirmed it. The refund is in your wallet." };
   }
   if (decision !== "cancel") return { error: "The number service did not confirm that this number can be cancelled. Nothing was refunded.", state: null };
   let canceled;
@@ -1210,7 +1264,9 @@ export async function cancelServer1Number(orderId: string) {
   }
   const synced = await applyFiveSim(doc, order.id, result);
   await saveDoc(synced);
-  return { error: null, state: projectShop(synced, session.userId, session.draft) };
+  const saved = synced.orders.find((item) => item.id === order.id);
+  if (saved?.status !== "refunded") return { error: "The number service closed the order, but the wallet credit was not confirmed. Nothing was marked refunded.", state: projectShop(synced, session.userId, session.draft) };
+  return { error: null, state: projectShop(synced, session.userId, session.draft), notice: "The number service confirmed it. The refund is in your wallet." };
 }
 
 async function fiveSimOrderCall(orderId: string, action: "cancel" | "finish") {
@@ -1358,7 +1414,7 @@ export async function openPurchase(orderId: string, refresh: boolean) {
   const reference = order.providerOrderId || row?.provider_ref || "";
   const handled = isServer1Number(order) || order.category === "usa" || order.server === "Rent number";
   const before = JSON.stringify({ status: order.status, code: order.code || "", phone: order.phone || "", providerStatus: order.providerStatus || "", expiresAt: order.expiresAt || "", messages: order.messages || [] });
-  if (numberLike && orderIsOpen(order)) {
+  if (numberLike && (orderIsOpen(order) || (isServer1Number(order) && needsProviderSync(order, doc)))) {
     if (isServer1Number(order)) doc = await syncServer1Order(doc, order.id);
     else if (order.category === "usa") doc = await syncUsaOrder(doc, order.id);
     else if (order.server === "Rent number") doc = await syncRentOrder(doc, order.id);
@@ -2414,7 +2470,9 @@ export async function browseNumbers(input: { providerId?: string; category?: str
   }
   if (input.detail && input.service && input.country) {
     const rows = (await queryOperators(query)).map((row) => quoteProduct(row, doc));
-    const operators = rows.sort((a, b) => b.rate - a.rate || a.price - b.price);
+    const { sortBySuccessRate } = await import("@/lib/fivesim-rates");
+    const usaOrder = want === "usa" || /^(usa|united states)$/i.test(input.country || "");
+    const operators = sortBySuccessRate(rows, usaOrder);
     return { ...empty, operators };
   }
   if (input.list === "services" || !input.service) return { ...empty, ...(await serviceList()) };
@@ -2847,6 +2905,54 @@ export async function sweepOpenNumbers() {
   next = await syncUsaNumbers(next);
   next = await syncRentNumbers(next);
   if (next !== doc) await saveDoc(next);
+  await syncFiveSimUsaRates(doc).catch((err) => console.error("usa rate sync skipped", err instanceof Error ? err.message : err));
+}
+
+let usaRatesAt = 0;
+async function syncFiveSimUsaRates(doc: Data) {
+  if (Date.now() - usaRatesAt < 10 * 60 * 1000) return;
+  usaRatesAt = Date.now();
+  const provider = server1Provider(doc);
+  if (!provider) return;
+  const res = await fetch("https://5sim.net/v1/guest/prices?country=usa", { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(20000) });
+  if (!res.ok) return;
+  const body = await res.json().catch(() => null);
+  const { readFiveSimOffers } = await import("@/lib/fivesim-rates");
+  const { customerPrice } = await import("@/lib/pricing");
+  const { profitsOf } = await import("@/lib/pricing");
+  const offers = readFiveSimOffers(body).filter((row) => row.externalId.toLowerCase().startsWith("usa|"));
+  if (!offers.length) return;
+  const profits = profitsOf({ general: doc.settings.generalProfit, airtime: doc.settings.airtimeProfit, data: doc.settings.dataProfit });
+  const sql = await getSql();
+  for (let index = 0; index < offers.length; index += 100) {
+    const chunk = offers.slice(index, index + 100);
+    const values: unknown[] = [provider.id];
+    const groups = chunk.map((offer) => {
+      const price = customerPrice({
+        cost: offer.cost,
+        currency: provider.currency,
+        usdRate: provider.usdRate || doc.settings.usdNgn || 0,
+        category: "number",
+        profits,
+      }).price;
+      values.push(offer.externalId, offer.rate && offer.rate > 0 ? offer.rate : 0, offer.cost, offer.count, price > 0 ? price : 0);
+      const at = values.length;
+      return `($${at - 4}::text,$${at - 3}::double precision,$${at - 2}::double precision,$${at - 1}::int,$${at}::int)`;
+    });
+    await sql.query(
+      `update shop_products as p set
+         rate = v.rate,
+         cost = v.cost,
+         stock = v.stock,
+         price = case when p.price_locked or v.price <= 0 then p.price else v.price end
+       from (values ${groups.join(",")}) as v(external_id, rate, cost, stock, price)
+       where p.provider_id = $1
+         and lower(p.external_id) = lower(v.external_id)
+         and p.import_type = 'NUMBER_IMPORT'
+         and lower(p.country) in ('united states', 'usa', 'us', 'united states of america')`,
+      values,
+    );
+  }
 }
 
 const numberSyncFlag = globalThis as typeof globalThis & { __verilogsNumberSync?: boolean };

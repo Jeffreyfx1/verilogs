@@ -40,7 +40,12 @@ test("purchase view shows only stored provider data", () => {
   assert.equal(purchaseView({ ...base, server: "Server 3" }).cancellable, false);
 
   const done = purchaseView({ ...base, id: "c", providerStatus: "TIMEOUT" });
-  assert.equal(done.poll, false);
+  assert.equal(done.phase, "expired");
+  assert.equal(done.cancellable, false);
+  assert.equal(done.poll, true);
+  const settled = purchaseView({ ...base, id: "c", status: "refunded", providerStatus: "TIMEOUT" });
+  assert.equal(settled.phase, "expired");
+  assert.equal(settled.poll, false);
 
   const logs = purchaseView({ id: "d", category: "logs", title: "AccsZone Gmail", amount: 900, status: "completed", server: "AccsZone", providerOrderId: "az-42", delivery: "user@mail.com:secret-pass", detail: "Account format: Email : Password" });
   assert.deepEqual(logs.delivery, ["user@mail.com:secret-pass"]);

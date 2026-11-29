@@ -126,6 +126,7 @@ export function purchaseView(order: PurchaseOrder, messages: SmsMessage[] = [], 
   const providerStatus = String(order.providerStatus || "");
   const phase = kind === "number" ? phaseFromStored({ ...order, providerStatus, code, messages: stored }) : "unknown";
   const terminal = phase === "completed" || phase === "cancelled" || phase === "expired";
+  const settling = terminal && phase !== "completed" && order.status !== "refunded" && order.status !== "completed";
   const supplier = order.server || "";
   const customerLogs = !admin && (kind === "logs" || kind === "vpn");
   const note = kind === "number"
@@ -151,7 +152,7 @@ export function purchaseView(order: PurchaseOrder, messages: SmsMessage[] = [], 
     accounts,
     messages: stored,
     code,
-    poll: kind === "number" && !terminal && !!reference,
+    poll: kind === "number" && !!reference && (!terminal || settling),
     cancellable: kind === "number" && phase === "waiting" && !!reference && cancellableServer,
     phase,
     note: customerLogs ? hideSupplier(note, supplier) : note,

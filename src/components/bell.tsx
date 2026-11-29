@@ -56,6 +56,14 @@ function NoteCard({ note, onOpen }: { note: Note; onOpen?: () => void }) {
       </Link>
     );
   }
+  const purchase = /^\/purchase-result\/([A-Za-z0-9_-]{4,80})$/.exec(note.href || "");
+  if (purchase) {
+    return (
+      <Link key={note.id} to="/purchase-result/$orderId" params={{ orderId: purchase[1] }} onClick={onOpen} className={className}>
+        {body}
+      </Link>
+    );
+  }
   return (
     <div key={note.id} className={className}>
       {body}

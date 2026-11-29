@@ -51,7 +51,7 @@ function NumbersPage() {
   const liveServers = servers.filter((s) => s.enabled);
   const allOrders = useStore((s) => s.orders);
   const session = useStore((s) => s.sessionUserId);
-  const orders = useMemo(() => allOrders.filter((o) => o.userId === session && o.server !== "Rent number" && (o.category === "numbers" || o.category === "rent" || o.category === "number" || o.category === "usa") && (o.status === "waiting" || o.status === "received") && !/^(expired|timeout|cancelled|canceled|completed|finished|banned)$/i.test(o.providerStatus || "")), [allOrders, session]);
+  const orders = useMemo(() => allOrders.filter((o) => o.userId === session && o.server !== "Rent number" && (o.category === "numbers" || o.category === "rent" || o.category === "number" || o.category === "usa") && (o.status === "waiting" || o.status === "received") && !/^(expired|timeout|cancelled|canceled|completed|finished|banned|refund_check)$/i.test(o.providerStatus || "")), [allOrders, session]);
   const bought = useMemo(() => allOrders.filter((o) => o.userId === session && o.server !== "Rent number" && (o.category === "numbers" || o.category === "rent" || o.category === "number" || o.category === "usa")).length, [allOrders, session]);
   const buy = useStore((s) => s.buy);
   const tick = useStore((s) => s.tickWaiting);
@@ -394,7 +394,9 @@ function NumbersPage() {
             {operators.map((op) => (
               <article key={op.id} className="rounded-2xl border border-line bg-paper p-3">
                 <p className="font-extrabold">{op.operator || "any"} <span className="text-sm font-bold text-ok">Stock: {op.stock.toLocaleString("en-US")}</span></p>
-                {op.rate > 0 ? <p className="text-xs font-bold text-muted">Success {op.rate}%</p> : op.rates ? <p className="text-xs font-bold text-muted">{op.rates}</p> : null}
+                {usa || /^united states$/i.test(countryName)
+                  ? <p className="text-xs font-bold text-muted">{op.rate > 0 ? `Success ${op.rate}%` : "Success rate unavailable"}</p>
+                  : op.rate > 0 ? <p className="text-xs font-bold text-muted">Success {op.rate}%</p> : op.rates ? <p className="text-xs font-bold text-muted">{op.rates}</p> : null}
                 <p className="text-lg font-extrabold text-ok">{naira(op.price)}</p>
                 <button type="button" disabled={!!buying} className="btn-accent mt-2 inline-flex items-center gap-2 rounded-xl px-5 py-2 text-sm font-extrabold text-white disabled:opacity-60" onClick={() => {
                   if (buying) return;
