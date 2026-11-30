@@ -77,11 +77,16 @@ function stockCount(raw: unknown): number {
   return saw ? Math.round(sum) : 0;
 }
 
+/** Positive count, confirmed 0, or -1 when the payload did not report stock. */
 function pickStock(row: Record<string, unknown>) {
-  if ("stock" in row && row.stock != null) return stockCount(row.stock);
-  if ("count" in row && row.count != null) return stockCount(row.count);
-  if ("physicalCount" in row && row.physicalCount != null) return stockCount(row.physicalCount);
-  return 0;
+  let saw = false;
+  for (const key of ["stock", "count", "physicalCount"] as const) {
+    if (!(key in row) || row[key] == null || row[key] === "") continue;
+    saw = true;
+    const count = stockCount(row[key]);
+    if (count > 0) return count;
+  }
+  return saw ? 0 : -1;
 }
 
 function isUsaAliasKey(key: string) {
@@ -141,7 +146,7 @@ export function readGetaTextPrices(payload: unknown): { recognized: boolean; row
     const count = pickStock(row);
     if (!service || cost == null || seen.has(service)) continue;
     seen.add(service);
-    rows.push({
+    const next: Record<string, unknown> = {
       id: service,
       api_name: service,
       service_name: name,
@@ -151,9 +156,35 @@ export function readGetaTextPrices(payload: unknown): { recognized: boolean; row
       operator: "",
       cost,
       count,
-    });
+    };
+    const rate = row.success_rate ?? row.successRate ?? row.rate;
+    if (rate != null && rate !== "" && Number.isFinite(Number(rate)) && Number(rate) > 0) next.rate = Number(rate);
+    rows.push(next);
   }
   return { recognized: true, rows };
+}
+
+/** POST /api/v1/prices-info-stock. Null when the breakdown is missing or not ready. */
+export function readGetaTextAreaStock(payload: unknown): { service: string; count: number } | null {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
+  const rec = payload as Record<string, unknown>;
+  if (String(rec.status || "").toLowerCase() === "error") return null;
+  if (!("stock" in rec) || rec.stock == null) return null;
+  const service = String(rec.service || "").trim().toLowerCase();
+  return { service, count: stockCount(rec.stock) };
+}
+
+/** Area-code stock wins when it proves numbers exist. A 503 leaves the catalogue figure, including unknown (-1). */
+export function resolveGetaTextStock(catalogueCount: number, areaCount: number | null) {
+  if (areaCount != null && areaCount > 0) return areaCount;
+  if (catalogueCount > 0) return catalogueCount;
+  if (areaCount != null) return areaCount;
+  return Number.isFinite(catalogueCount) ? catalogueCount : -1;
+}
+
+export function stockCaption(stock: number) {
+  if (!Number.isFinite(stock) || stock < 0) return "Stock not reported";
+  return `${Math.round(stock).toLocaleString("en-US")} numbers`;
 }
 
 function priceInfoList(payload: unknown): Array<Record<string, unknown>> | null {

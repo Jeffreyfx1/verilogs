@@ -53,6 +53,14 @@ function purchaseRef(clientReference?: string) {
   return safe ? `VL${safe}` : `VL${Date.now().toString(36)}`;
 }
 
+export function getatextPurchaseBody(product: { service?: string; operator?: string }) {
+  const service = String(product.service || "").trim().toLowerCase();
+  const operator = String(product.operator || "").trim();
+  const body: { service: string; carrier?: string } = { service };
+  if (operator && operator.toLowerCase() !== "any") body.carrier = operator;
+  return body;
+}
+
 async function readBody(res: Response) {
   const text = await res.text();
   try {
@@ -123,12 +131,13 @@ export async function placeOnProvider(input: { product: Product; provider: Provi
   if (/(^|\.)getatext\.com$/i.test(host) && product.category === "usa") {
     const service = String(product.service || "").trim().toLowerCase();
     if (!service) return { ok: false, error: "This USA service has no service id, so it was not sent." };
+    const body = getatextPurchaseBody(product);
     let res: Response;
     try {
       res = await fetch("https://getatext.com/api/v1/rent-a-number", {
         method: "POST",
         headers: { Auth: apiKey, Accept: "application/json", "Content-Type": "application/json" },
-        body: JSON.stringify({ service }),
+        body: JSON.stringify(body),
       });
     } catch {
       return { ok: false, error: "The number service could not be reached. The wallet was not charged." };

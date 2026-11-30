@@ -54,7 +54,7 @@ function rowOf(row: Record<string, unknown>): Product {
     network: String(row.network || ""),
     price: Number(row.price) || 0,
     cost: Number(row.cost) || 0,
-    stock: Number(row.stock) || 0,
+    stock: Number.isFinite(Number(row.stock)) ? Math.trunc(Number(row.stock)) : 0,
     operator: String(row.operator || ""),
     rate: Number(row.rate) || 0,
     rates: String(row.rates || ""),
@@ -131,6 +131,30 @@ export async function upsertProductRows(products: Product[], sync: string) {
       values,
     );
   }
+}
+
+export async function updateGetaTextUsaQuote(input: { providerId: string; service: string; operator: string; cost: number; stock: number; price: number; rate: number; confirmed: boolean }) {
+  const service = input.service.trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (!input.providerId || !service) return 0;
+  const sql = await getSql();
+  const rows = await sql.query<{ id: string }>(
+    `update shop_products set
+       stock = case when $8::boolean or $3 > 0 or stock <= 0 then $3 else stock end,
+       cost = case when $4::double precision > 0 then $4::double precision else cost end,
+       price = case when price_locked or $5::int <= 0 then price else $5::int end,
+       rate = case when $6::double precision > 0 then $6::double precision else rate end
+     where provider_id = $1
+       and import_type = 'USA_IMPORT'
+       and category = 'usa'
+       and (
+         lower(regexp_replace(service, '[^a-zA-Z0-9]', '', 'g')) = $2
+         or lower(external_id) = $2
+       )
+       and lower(coalesce(operator, '')) in ('', 'any', $7)
+     returning id`,
+    [input.providerId, service, Math.trunc(input.stock), Number(input.cost) || 0, Math.round(Number(input.price) || 0), input.rate > 0 ? input.rate : 0, input.operator.trim().toLowerCase(), input.confirmed],
+  );
+  return rows.length;
 }
 
 export async function countExistingProducts(providerId: string, externalIds: string[]) {

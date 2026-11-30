@@ -371,7 +371,7 @@ function toRaw(obj: Record<string, unknown>, ctx: Ctx, path: string[]): (Omit<Pa
     network,
     operator,
     price: price ?? 0,
-    stock: stockRaw == null ? 0 : Math.max(0, Math.round(stockRaw)),
+    stock: stockRaw == null ? 0 : stockRaw < 0 ? -1 : Math.max(0, Math.round(stockRaw)),
     rate: reportedRate(obj.rate ?? obj.success_rate ?? obj.successRate),
     rates: text(obj.rates),
     validity,

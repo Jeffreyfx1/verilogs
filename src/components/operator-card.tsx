@@ -1,6 +1,7 @@
 import { Glyph, glyph } from "@/components/icons";
 import { BtnSpinner } from "@/components/ui";
 import { formatSuccessRate } from "@/lib/fivesim-rates";
+import { stockCaption } from "@/lib/import-source";
 import { naira } from "@/lib/money";
 
 export function operatorLabel(operator: string) {
@@ -52,7 +53,7 @@ export function OperatorCard({
         </div>
         <div className="shrink-0 text-right">
           <p className="text-lg font-extrabold leading-none text-ink sm:text-xl">{naira(price)}</p>
-          <p className="mt-1 text-xs font-bold text-ok">{stock.toLocaleString("en-US")} numbers</p>
+          <p className={`mt-1 text-xs font-bold ${stock < 0 ? "text-muted" : "text-ok"}`}>{stockCaption(stock)}</p>
         </div>
         <button
           type="button"

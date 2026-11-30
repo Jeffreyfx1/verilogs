@@ -2491,6 +2491,7 @@ export async function browseNumbers(input: { providerId?: string; category?: str
     return { ...empty, countries };
   }
   if (input.detail && input.service && input.country) {
+    if (want === "usa") await syncGetaTextUsa(doc, input.service);
     const rows = (await queryOperators(query)).map((row) => quoteProduct(row, doc));
     const { sortBySuccessRate } = await import("@/lib/fivesim-rates");
     const operators = sortBySuccessRate(rows, false);
@@ -2927,6 +2928,25 @@ export async function sweepOpenNumbers() {
   next = await syncRentNumbers(next);
   if (next !== doc) await saveDoc(next);
   await syncFiveSimUsaRates(doc).catch((err) => console.error("usa rate sync skipped", err instanceof Error ? err.message : err));
+  await syncGetaTextUsa(doc);
+}
+
+let getaTextAt = 0;
+async function syncGetaTextUsa(doc: Data, service = "") {
+  const focused = String(service || "").trim();
+  if (!focused && Date.now() - getaTextAt < 10 * 60 * 1000) return;
+  if (!focused) getaTextAt = Date.now();
+  try {
+    const { refreshGetaTextUsa } = await import("@/lib/getatext-sync.server");
+    await refreshGetaTextUsa({
+      providers: doc.providers,
+      profits: { general: doc.settings.generalProfit, airtime: doc.settings.airtimeProfit, data: doc.settings.dataProfit },
+      usdNgn: doc.settings.usdNgn || 0,
+      service: focused,
+    });
+  } catch (err) {
+    console.error("getatext stock sync skipped", err instanceof Error ? err.message : err);
+  }
 }
 
 let usaRatesAt = 0;
