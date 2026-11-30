@@ -60,12 +60,18 @@ export function groupRentOffers(rows: RentVariant[]) {
     list.push(row);
     groups.set(key, list);
   }
-  const out: { key: string; label: string; chosen: RentVariant; variants: number }[] = [];
+  const out: { key: string; label: string; chosen: RentVariant; variants: number; options: RentVariant[] }[] = [];
   for (const [key, list] of groups) {
     const chosen = pickRentVariant(list);
     if (!chosen) continue;
     const named = list.find((row) => String(row.label || "").trim());
-    out.push({ key, label: rentServiceLabel(chosen.service, named?.label), chosen, variants: list.length });
+    out.push({
+      key,
+      label: rentServiceLabel(chosen.service, named?.label),
+      chosen,
+      variants: list.length,
+      options: list.filter((row) => row.stock > 0 && row.priceUsd > 0),
+    });
   }
   out.sort((a, b) => a.label.localeCompare(b.label));
   return out;

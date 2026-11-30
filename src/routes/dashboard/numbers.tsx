@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
-import { Glyph, glyph } from "@/components/icons";
-import { useServiceHold } from "@/components/service-nav";
 import { toast } from "sonner";
+import { useServiceHold } from "@/components/service-nav";
+import { OperatorCard, operatorLabel } from "@/components/operator-card";
 import { BtnSpinner, inputClass } from "@/components/ui";
+import { rankOperators } from "@/lib/fivesim-rates";
 import type { Product } from "@/lib/catalog";
 import { naira } from "@/lib/money";
 import { browseNumbers } from "@/lib/shop-fns";
@@ -390,32 +391,38 @@ function NumbersPage() {
         ) : null}
         {opsError && !loadingOps ? <p className="mt-3 text-center text-sm font-semibold text-danger">{opsError} Tap select to try again.</p> : null}
         {picked && !loadingOps ? (
-          <div className="mt-3 space-y-3">
-            {operators.map((op) => (
-              <article key={op.id} className="rounded-2xl border border-line bg-paper p-3">
-                <p className="font-extrabold">{op.operator || "any"} <span className="text-sm font-bold text-ok">Stock: {op.stock.toLocaleString("en-US")}</span></p>
-                {usa || /^united states$/i.test(countryName)
-                  ? <p className="text-xs font-bold text-muted">{op.rate > 0 ? `Success ${op.rate}%` : "Success rate unavailable"}</p>
-                  : op.rate > 0 ? <p className="text-xs font-bold text-muted">Success {op.rate}%</p> : op.rates ? <p className="text-xs font-bold text-muted">{op.rates}</p> : null}
-                <p className="text-lg font-extrabold text-ok">{naira(op.price)}</p>
-                <button type="button" disabled={!!buying} className="btn-accent mt-2 inline-flex items-center gap-2 rounded-xl px-5 py-2 text-sm font-extrabold text-white disabled:opacity-60" onClick={() => {
-                  if (buying) return;
-                  if ((user?.balance || 0) < op.price) {
-                    toast.error("Insufficient balance. Top up your balance to make this purchase.");
-                    return;
-                  }
-                  setBuying(op.id);
-                  void buy(op.id, {}).then((res) => {
-                    setBuying("");
-                    if (res.error) toast.error(res.error);
-                    else if (res.orderId) nav({ to: "/purchase-result/$orderId", params: { orderId: res.orderId } });
-                    else toast.success("Number reserved.");
-                  });
-                }}>
-                  {buying === op.id ? <BtnSpinner /> : <Glyph icon={glyph.cart} className="size-4" />} {buying === op.id ? "Buying" : "BUY"}
-                </button>
-              </article>
-            ))}
+          <div className="mt-4 space-y-3">
+            <p className="text-sm font-extrabold text-ink">Select operator</p>
+            {(() => {
+              const ranked = rankOperators(operators);
+              return ranked.rows.map((op) => (
+                <OperatorCard
+                  key={op.id}
+                  name={operatorLabel(op.operator)}
+                  price={op.price}
+                  stock={op.stock}
+                  rate={op.rate}
+                  extra={op.rate > 0 ? "" : op.rates}
+                  best={ranked.best?.id === op.id}
+                  busy={buying === op.id}
+                  disabled={!!buying}
+                  onBuy={() => {
+                    if (buying) return;
+                    if ((user?.balance || 0) < op.price) {
+                      toast.error("Insufficient balance. Top up your balance to make this purchase.");
+                      return;
+                    }
+                    setBuying(op.id);
+                    void buy(op.id, {}).then((res) => {
+                      setBuying("");
+                      if (res.error) toast.error(res.error);
+                      else if (res.orderId) nav({ to: "/purchase-result/$orderId", params: { orderId: res.orderId } });
+                      else toast.success("Number reserved.");
+                    });
+                  }}
+                />
+              ));
+            })()}
             {!operators.length ? <p className="text-sm text-muted">No servers for {service} in {countryName}.</p> : null}
           </div>
         ) : null}

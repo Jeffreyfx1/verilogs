@@ -698,6 +698,16 @@ export const listRentCountries = createServerFn({ method: "GET" }).handler(async
   return { error: null as string | null, countries: await rentCountries() };
 });
 
+export const listRentOperators = createServerFn({ method: "POST" })
+  .validator((input: { country?: string; key?: string }) => ({
+    country: String(input?.country || "").slice(0, 80),
+    key: String(input?.key || "").slice(0, 120),
+  }))
+  .handler(async ({ data }) => {
+    const { quoteRentOperators } = await core();
+    return quoteRentOperators(data.country, data.key);
+  });
+
 export const listRentServices = createServerFn({ method: "POST" })
   .validator((input: { country?: string }) => ({ country: String(input?.country || "").slice(0, 80) }))
   .handler(async ({ data }) => {

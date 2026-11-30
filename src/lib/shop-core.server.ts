@@ -887,12 +887,6 @@ export async function buyRentNumber(offerId: string, idempotencyKey = "") {
     await markPurchaseKey(idem, "failed");
     return { error: "The number service could not be reached. The wallet was not charged.", orderId: "", state: null };
   }
-  if ((!placed.json.phone || !placed.json.id) && offer.operator !== "any") {
-    try {
-      const retry = await fiveSimBuy(fiveSimBuyUrl({ ...offer, operator: "any" }), key);
-      if (retry.json.phone && retry.json.id) placed = retry;
-    } catch { /* keep the first result */ }
-  }
   const { ok, text, json } = placed;
   const phone = typeof json.phone === "string" ? json.phone : "";
   const providerRef = String(json.id || "");
@@ -1346,6 +1340,34 @@ export async function quoteRentServices(country: string) {
     });
   }
   return { error: null as string | null, services };
+}
+
+export async function quoteRentOperators(country: string, key: string) {
+  const session = await readSession();
+  const empty = [] as { id: string; operator: string; stock: number; price: number; rate: number }[];
+  if (!session.userId) return { error: "Sign in first.", operators: empty };
+  const { readRentPricing, rentGroups } = await import("@/lib/rent.server");
+  const { rentSlug } = await import("@/lib/rent");
+  const { rankOperators } = await import("@/lib/fivesim-rates");
+  const slug = rentSlug(country);
+  const safeKey = String(key || "").slice(0, 120);
+  if (!slug || !safeKey) return { error: null as string | null, operators: empty };
+  const pricing = await readRentPricing();
+  const group = (await rentGroups(slug)).find((item) => item.key === safeKey);
+  if (!group) return { error: "That service is no longer listed.", operators: empty };
+  const priced = [];
+  for (const row of group.options) {
+    const price = rentCharge(row.priceUsd, pricing);
+    if (price == null || !(row.stock > 0)) continue;
+    priced.push({
+      id: row.id,
+      operator: row.operator,
+      stock: row.stock,
+      price,
+      rate: row.rate && row.rate > 0 ? row.rate : 0,
+    });
+  }
+  return { error: null as string | null, operators: rankOperators(priced).rows };
 }
 
 async function resolveRentOffer(
@@ -2471,8 +2493,7 @@ export async function browseNumbers(input: { providerId?: string; category?: str
   if (input.detail && input.service && input.country) {
     const rows = (await queryOperators(query)).map((row) => quoteProduct(row, doc));
     const { sortBySuccessRate } = await import("@/lib/fivesim-rates");
-    const usaOrder = want === "usa" || /^(usa|united states)$/i.test(input.country || "");
-    const operators = sortBySuccessRate(rows, usaOrder);
+    const operators = sortBySuccessRate(rows, false);
     return { ...empty, operators };
   }
   if (input.list === "services" || !input.service) return { ...empty, ...(await serviceList()) };

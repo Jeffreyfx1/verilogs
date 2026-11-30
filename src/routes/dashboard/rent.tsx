@@ -1,17 +1,25 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
-import { buyRentNumber, cancelRentNumber, finishRentNumber, listRentCountries, listRentServices } from "@/lib/shop-fns";
+import { buyRentNumber, cancelRentNumber, finishRentNumber, listRentCountries, listRentOperators, listRentServices } from "@/lib/shop-fns";
 import { naira, when } from "@/lib/money";
 import { flagEmoji, rentSearchHit } from "@/lib/rent";
 import { useStore, useUser } from "@/lib/store";
 import { inputClass } from "@/components/ui";
+import { OperatorCard, operatorLabel } from "@/components/operator-card";
+import { rankOperators } from "@/lib/fivesim-rates";
 import { useServiceHold } from "@/components/service-nav";
 
 export const Route = createFileRoute("/dashboard/rent")({ component: RentPage });
 
 type Country = { slug: string; name: string; iso: string };
 type Service = { id: string; service: string; stock: number; price: number; rate: number | null };
+type RentOperator = { id: string; operator: string; stock: number; price: number; rate: number };
+
+function groupKey(id: string) {
+  const match = /^group\|[^|]+\|(.+)$/.exec(id);
+  return match?.[1] || "";
+}
 
 function RentPage() {
   const user = useUser();
@@ -35,6 +43,8 @@ function RentPage() {
   const [loadingServices, setLoadingServices] = useState(false);
   const [priceNote, setPriceNote] = useState("");
   const [buying, setBuying] = useState("");
+  const [operators, setOperators] = useState<RentOperator[]>([]);
+  const [loadingOps, setLoadingOps] = useState(false);
   const [acting, setActing] = useState("");
   const keys = useRef(new Map<string, string>());
   const shownCountries = countries.filter((row) => rentSearchHit(row.name, countryOpen ? countryQ : ""));
@@ -65,7 +75,28 @@ function RentPage() {
     }).catch(() => toast.error("Could not load services.")).finally(() => setLoadingServices(false));
   }, [country]);
 
-  const buy = async (offer: Service) => {
+  useEffect(() => {
+    const key = groupKey(serviceId);
+    if (!country || !key) {
+      setOperators([]);
+      setLoadingOps(false);
+      return;
+    }
+    let live = true;
+    setLoadingOps(true);
+    listRentOperators({ data: { country, key } }).then((res) => {
+      if (!live) return;
+      if (res.error) toast.error(res.error);
+      setOperators(res.operators || []);
+    }).catch(() => {
+      if (live) toast.error("Could not load operators.");
+    }).finally(() => {
+      if (live) setLoadingOps(false);
+    });
+    return () => { live = false; };
+  }, [country, serviceId]);
+
+  const buy = async (offer: RentOperator) => {
     let key = keys.current.get(offer.id);
     if (!key) {
       key = crypto.randomUUID();
@@ -168,15 +199,33 @@ function RentPage() {
             ) : null}
           </div>
           {selected ? (
-            <article className="flex items-center justify-between gap-3 rounded-2xl border border-line bg-card p-3">
-              <div>
-                <p className="font-extrabold">{selected.service}</p>
-                <p className="text-xs text-muted">Stock {selected.stock.toLocaleString("en-US")}{selected.rate ? ` · success ${selected.rate}%` : ""}</p>
-              </div>
-              <button type="button" className="rounded-xl bg-deep px-3 py-2 text-sm font-extrabold text-on-deep" disabled={!!buying} onClick={() => void buy(selected)}>
-                {buying === selected.id ? "Buying…" : naira(selected.price)}
-              </button>
-            </article>
+            <div className="space-y-3">
+              <p className="text-sm font-extrabold">Select operator</p>
+              {loadingOps ? <p className="text-sm text-muted">Loading operators…</p> : null}
+              {!loadingOps ? (() => {
+                const ranked = rankOperators(operators);
+                return ranked.rows.map((offer) => (
+                  <OperatorCard
+                    key={offer.id}
+                    name={operatorLabel(offer.operator)}
+                    price={offer.price}
+                    stock={offer.stock}
+                    rate={offer.rate}
+                    best={ranked.best?.id === offer.id}
+                    busy={buying === offer.id}
+                    disabled={!!buying}
+                    onBuy={() => {
+                      if ((user?.balance || 0) < offer.price) {
+                        toast.error("Insufficient balance. Top up your balance to make this purchase.");
+                        return;
+                      }
+                      void buy(offer);
+                    }}
+                  />
+                ));
+              })() : null}
+              {!loadingOps && !operators.length ? <p className="text-sm text-muted">{priceNote || "No operators are available for this service right now."}</p> : null}
+            </div>
           ) : null}
         </>
       ) : null}

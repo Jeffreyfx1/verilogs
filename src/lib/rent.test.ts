@@ -68,6 +68,8 @@ test("operators of one service become one entry and unrelated names stay apart",
   const whatsapp = groups.find((group) => group.chosen.service === "whatsapp");
   assert.equal(whatsapp?.chosen.id, "a");
   assert.equal(whatsapp?.variants, 4);
+  assert.deepEqual(whatsapp?.options.map((row) => row.id).sort(), ["a", "c", "d"]);
+  assert.equal(whatsapp?.options.some((row) => row.id === "b"), false);
   const unrated = [
     variant({ id: "low", service: "telegram", operator: "virtual2", priceUsd: 1, stock: 10 }),
     variant({ id: "high", service: "telegram", operator: "virtual4", priceUsd: 3, stock: 40 }),

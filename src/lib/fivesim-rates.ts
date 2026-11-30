@@ -39,7 +39,21 @@ export function sortBySuccessRate<T extends { rate: number; price: number }>(row
   });
 }
 
-/** True when a higher FiveSim success rate never costs less. Missing rates are ignored, not invented. */
+/** Highest genuine rate first. A missing rate stays last and is never treated as zero percent. */
+export function rankOperators<T extends { rate: number; price: number }>(rows: T[]) {
+  const sorted = sortBySuccessRate(rows, false);
+  const best = sorted.find((row) => row.rate > 0) || null;
+  return { rows: sorted, best };
+}
+
+/** Display text only. A missing or non-positive rate stays blank so the UI does not invent one. */
+export function formatSuccessRate(rate: number) {
+  if (!Number.isFinite(rate) || rate <= 0) return "";
+  const cents = Math.round(rate * 100) / 100;
+  if (Math.abs(cents - rate) < 1e-6) return cents.toFixed(2).replace(/\.00$/, "").replace(/(\.\d)0$/, "$1");
+  return String(rate);
+}
+
 export function successRateFollowsPrice(rows: { rate: number | null; cost: number }[]) {
   const ranked = rows.filter((row) => row.rate != null && row.rate > 0).slice().sort((a, b) => (a.rate || 0) - (b.rate || 0));
   for (let index = 1; index < ranked.length; index += 1) {

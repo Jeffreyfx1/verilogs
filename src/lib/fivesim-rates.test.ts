@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readFiveSimOffers, sortBySuccessRate, successRateFollowsPrice } from "./fivesim-rates.ts";
+import { formatSuccessRate, rankOperators, readFiveSimOffers, sortBySuccessRate, successRateFollowsPrice } from "./fivesim-rates.ts";
 
 test("FiveSim success rate is copied exactly and a missing rate stays unavailable", () => {
   const rows = readFiveSimOffers({
@@ -19,6 +19,39 @@ test("FiveSim success rate is copied exactly and a missing rate stays unavailabl
   assert.deepEqual(sorted.map((row) => row.operator), ["virtual8", "virtual3", "virtual2"]);
   assert.equal(sorted[0]?.price, 0.22);
   assert.equal(successRateFollowsPrice(rows), false);
+});
+
+test("operators rank by real success rate, highest first, with no invented badge", () => {
+  const ranked = rankOperators([
+    { id: "virtual8", rate: 8.47, price: 2733 },
+    { id: "virtual63", rate: 51.35, price: 4241 },
+    { id: "virtual28", rate: 52.38, price: 4288 },
+    { id: "plain", rate: 0, price: 100 },
+  ]);
+  assert.deepEqual(ranked.rows.map((row) => row.id), ["virtual28", "virtual63", "virtual8", "plain"]);
+  assert.equal(ranked.best?.id, "virtual28");
+  assert.equal(ranked.rows.at(-1)?.id, "plain");
+  const tied = rankOperators([
+    { id: "high-price", rate: 40, price: 5000 },
+    { id: "low-price", rate: 40, price: 2000 },
+  ]);
+  assert.equal(tied.best?.id, "low-price");
+  const none = rankOperators([
+    { id: "a", rate: 0, price: 20 },
+    { id: "b", rate: 0, price: 10 },
+  ]);
+  assert.equal(none.best, null);
+  assert.deepEqual(none.rows.map((row) => row.id), ["b", "a"]);
+  const moved = rankOperators([
+    { id: "virtual28", rate: 10, price: 4288 },
+    { id: "virtual63", rate: 70, price: 4241 },
+  ]);
+  assert.equal(moved.best?.id, "virtual63");
+  assert.equal(formatSuccessRate(8.47), "8.47");
+  assert.equal(formatSuccessRate(52.38), "52.38");
+  assert.equal(formatSuccessRate(40.5), "40.5");
+  assert.equal(formatSuccessRate(0), "");
+  assert.equal(formatSuccessRate(-1), "");
 });
 
 test("GET https://5sim.net/v1/guest/prices?country=usa&product=whatsapp returns the documented rate field", async () => {
