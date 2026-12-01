@@ -160,6 +160,16 @@ export const pixelDesk = createServerFn({ method: "GET" }).handler(async () => {
   return pixelDeskData();
 });
 
+export const pixelApiRetry = createServerFn({ method: "POST" })
+  .validator((input: { kind?: string; id?: string }) => ({
+    kind: input?.kind === "wallet" ? "wallet" as const : "purchase" as const,
+    id: String(input?.id || "").slice(0, 80),
+  }))
+  .handler(async ({ data }) => {
+    const { retryServerPixel } = await import("@/lib/tiktok-log.server");
+    return retryServerPixel(data.kind, data.id);
+  });
+
 export const adminCustomerCounts = createServerFn({ method: "GET" }).handler(async () => {
   const { adminContext } = await core();
   const admin = await adminContext();

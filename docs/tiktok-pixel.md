@@ -10,7 +10,21 @@ The browser stub is the standard TikTok loader (`analytics.tiktok.com/i18n/pixel
 
 `ttq.identify` is never called. Do not enable automatic advanced matching in Events Manager. The pixel can otherwise read email and phone fields on signup and data forms.
 
-Events API is not implemented. No access token is configured.
+## Events API
+
+Server events use TikTok Events API 2.0.
+
+`POST https://business-api.tiktok.com/open_api/v1.3/event/track/`
+
+Header `Access-Token` is `TIKTOK_ACCESS_TOKEN` from the server environment. The token is not in frontend code, GitHub, browser responses, or the admin page. An optional `TIKTOK_TEST_EVENT_CODE` is sent only while that variable is set, so test events can show in Events Manager. Remove it after testing.
+
+Purchase and WalletDeposit are sent from the server as well as the browser. Both use the same event name and the same event id (`purchase:<orderId>` or `wallet:<reference>`). TikTok deduplicates on that pair plus the pixel code. The server rebuilds the product, the naira value, and `currency: NGN`. It does not send email, phone, SMS codes, or the raw user id. The customer key is a SHA-256 of the internal user id.
+
+A delivery is stored as accepted only when TikTok responds with HTTP 200 and `"code": 0`. Timeouts, HTTP 429, and HTTP 5xx are retried up to three times. A rejected payload is not retried as if it succeeded. A second Paystack callback, result-page poll, or refresh uses the stored event id and does not send another accepted event. If the first attempt failed, a later confirmation may retry that same id.
+
+If the Paystack deposit is tied to an order, the server sends Purchase for that order and does not also send WalletDeposit. A credited deposit with no product sends WalletDeposit only. Pending, failed, cancelled, expired, and refunded orders are not sent.
+
+The browser pixel still sends PageView, ViewContent, Search, InitiateCheckout, and CompleteRegistration. Those are not copied to the Events API.
 
 ## Events
 
@@ -49,17 +63,18 @@ If a deposit immediately buys a number (`bought` is true), WalletDeposit is skip
 9. Refresh that result page. Confirm Purchase does not fire again.
 10. Fund the wallet without buying. Confirm WalletDeposit for the credited naira, not a Purchase. A failed or pending payment must not appear.
 
-The admin page `/admin/pixel` shows whether an ID is configured, whether **this browser** loaded `events.js`, the server dispatch log, duplicate rows, and errors. It is not an Events Manager receipt. "Base script loaded" is this browser only.
+The admin page `/admin/pixel` shows whether the pixel ID is configured, whether **this browser** loaded `events.js`, whether the Events API token is present (not the token itself), the last browser dispatch, the last server event TikTok accepted, the last server failure with its API code, duplicate rows, and delivery errors. It is not an Events Manager receipt. "Base script loaded" is this browser only.
 
 ## Real purchase check from this workspace
 
-A Purchase event reaches Events Manager only after a signed-in customer completes a real order in a browser on the deployed site, and someone opens Events Manager with the TikTok ad account.
+A Purchase event is verified only when a signed-in customer completes a real order on the deployed site and that event appears in TikTok Events Manager with the product, the naira amount, currency NGN, and one shared event id. Refreshing the result page must not add a second Purchase.
 
-That check was not run here. Missing pieces:
+That live check was not run here. This environment has no TikTok Ads login, the access token is not in the sandbox, and there is no permission to spend or to use a customer account. Mocked API tests only prove the payload, the deduplication row, and the failure handling. They are not Events Manager verification.
 
-- No TikTok Ads or Events Manager login in this environment.
-- No Events API token and no test-event code.
-- No permission to spend money or to use a customer account for a live purchase.
-- Pixel requests are sent by the shopper's browser to TikTok, not by this server, so a local test cannot appear in Events Manager.
+After Render deploys this commit:
 
-Do not treat the unit tests or the admin log as that verification.
+1. Set `TIKTOK_ACCESS_TOKEN` in the Render environment. Do not commit it.
+2. Optionally set `TIKTOK_TEST_EVENT_CODE` while testing, then remove it.
+3. Redeploy so the server process sees the variable.
+4. Complete one real purchase and confirm one Purchase in Events Manager. Refresh the result and confirm it does not fire again.
+5. Fund the wallet without buying a product and confirm WalletDeposit, not a second Purchase.

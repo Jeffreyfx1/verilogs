@@ -30,7 +30,8 @@ function PixelDesk() {
           <p><span className="text-muted">Pixel: </span>{desk ? (desk.configured ? "Configured" : "Not configured") : "Loading…"}</p>
           <p><span className="text-muted">Name: </span>{desk?.pixelName || "VERILOGS"}</p>
           <p><span className="text-muted">Pixel ID: </span>{desk?.pixelId || "None"}</p>
-          <p><span className="text-muted">Events API: </span>{desk ? (desk.eventsApi ? "Token present" : "Not configured. Browser pixel only.") : "…"}</p>
+          <p><span className="text-muted">Events API: </span>{desk ? (desk.eventsApi ? "Configured" : "Not configured. Set TIKTOK_ACCESS_TOKEN on Render.") : "…"}</p>
+          <p><span className="text-muted">Test event code: </span>{desk ? (desk.eventsApiTest ? "Set" : "Not set") : "…"}</p>
           <p><span className="text-muted">Base script in this browser: </span>{script}</p>
           <p><span className="text-muted">Last page in this browser: </span>{browser?.lastPage ? `${browser.lastPage} · ${browser.lastPageAt ? when(browser.lastPageAt) : ""}` : "None yet"}</p>
           <p><span className="text-muted">Last dispatch in this browser: </span>{browser?.lastDispatch ? `${browser.lastDispatch.name} · ${browser.lastDispatch.eventId} · ${when(browser.lastDispatch.at)}` : "None yet"}</p>
@@ -48,10 +49,18 @@ function PixelDesk() {
       </section>
       <section className="rounded-2xl border border-line bg-card p-4">
         <h2 className="text-lg font-extrabold">Server log</h2>
-        <p className="mt-2 text-sm text-muted">Sent {desk?.sent ?? "…"} · Duplicates blocked {desk?.duplicates ?? "…"} · Errors {desk?.errors ?? "…"}</p>
+        <p className="mt-2 text-sm text-muted">Browser rows sent {desk?.sent ?? "…"} · Duplicates blocked {desk?.duplicates ?? "…"} · Browser errors {desk?.errors ?? "…"} · Events API delivery errors {desk?.apiErrors ?? "…"}</p>
         <p className="mt-1 text-sm">
-          <span className="text-muted">Last successful dispatch: </span>
+          <span className="text-muted">Last browser dispatch: </span>
           {desk?.lastSent ? `${desk.lastSent.eventName} · ${desk.lastSent.contentId || "no content"} · ₦${desk.lastSent.value} · ${desk.lastSent.eventId} · ${when(desk.lastSent.at)}` : "None stored"}
+        </p>
+        <p className="mt-1 text-sm">
+          <span className="text-muted">Last successful server event: </span>
+          {desk?.lastServer ? `${desk.lastServer.eventName} · ${desk.lastServer.contentId || "no content"} · ₦${desk.lastServer.value} · code ${desk.lastServer.apiCode || "0"} · ${desk.lastServer.eventId} · ${when(desk.lastServer.at)}` : "None accepted by TikTok"}
+        </p>
+        <p className="mt-1 text-sm">
+          <span className="text-muted">Last failed server event: </span>
+          {desk?.lastFailed ? `${desk.lastFailed.eventName} · code ${desk.lastFailed.apiCode || "error"} · ${desk.lastFailed.detail || "failed"} · ${desk.lastFailed.eventId} · ${when(desk.lastFailed.at)}` : "None"}
         </p>
         <div className="mt-3 space-y-2">
           {(desk?.rows || []).map((row) => (
@@ -61,6 +70,7 @@ function PixelDesk() {
               {row.value ? ` · ₦${row.value}` : ""}
               {row.path ? ` · ${row.path}` : ""}
               {row.detail ? ` · ${row.detail}` : ""}
+              {row.apiStatus ? ` · API ${row.apiStatus}${row.apiCode ? ` ${row.apiCode}` : ""}${row.apiDetail ? ` · ${row.apiDetail}` : ""}` : ""}
               <span className="mt-1 block text-xs text-muted">{row.eventId} · {when(row.at)}</span>
             </p>
           ))}

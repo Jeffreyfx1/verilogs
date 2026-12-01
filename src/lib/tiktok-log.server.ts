@@ -1,5 +1,14 @@
 import { getSql } from "@/lib/db";
 import {
+  buildEventsApiBody,
+  hashExternalId,
+  postTikTokEvent,
+  readAccessToken,
+  readTestEventCode,
+  redactSecret,
+  type ServerEventName,
+} from "@/lib/tiktok-events.server";
+import {
   TIKTOK_EVENTS,
   cleanLabel,
   purchaseTrackingDecision,
@@ -114,16 +123,21 @@ async function claimPurchase(orderId: string): Promise<PixelClaimResult> {
   if (looked.error || !looked.facts) return empty(looked.error || "missing order");
   const decision = purchaseTrackingDecision(looked.facts);
   if (!decision.fire || !decision.props) return { ...empty(decision.reason, decision.eventId) };
-  const saved = await savePixelClaim({
-    eventId: decision.eventId,
+  const hints = await browserHints();
+  const emitted = await emitServerEvent({
     eventName: "Purchase",
-    path: "",
-    value: decision.props.value || 0,
+    eventId: decision.eventId,
+    props: decision.props,
+    userId: looked.facts.userId,
+    pageUrl: pageUrl(`/purchase-result/${encodeURIComponent(looked.facts.orderId)}`),
     contentId: decision.props.content_id,
+    value: decision.props.value || 0,
     detail: "purchase",
+    ip: hints.ip,
+    userAgent: hints.userAgent,
   });
-  if (saved !== "inserted") {
-    return { fire: false, duplicate: true, reason: saved, eventId: decision.eventId, eventName: "Purchase", props: null };
+  if (!emitted.inserted) {
+    return { fire: false, duplicate: true, reason: emitted.reason, eventId: decision.eventId, eventName: "Purchase", props: null };
   }
   return { fire: true, duplicate: false, reason: "confirmed", eventId: decision.eventId, eventName: "Purchase", props: decision.props };
 }
@@ -135,20 +149,264 @@ async function claimWallet(reference: string): Promise<PixelClaimResult> {
     fire: false, duplicate: false, reason, eventId, eventName: "WalletDeposit", props: null,
   });
   if (looked.error || !looked.facts) return empty(looked.error || "missing reference");
+  const linked = await linkedPurchaseOrderId(looked.facts.reference);
+  if (linked) return empty("purchase", `wallet:${looked.facts.reference}`);
   const decision = walletTrackingDecision(looked.facts);
   if (!decision.fire || !decision.props) return { ...empty(decision.reason, decision.eventId) };
-  const saved = await savePixelClaim({
-    eventId: decision.eventId,
+  const hints = await browserHints();
+  const emitted = await emitServerEvent({
     eventName: "WalletDeposit",
-    path: "",
-    value: decision.props.value || 0,
+    eventId: decision.eventId,
+    props: decision.props,
+    userId: looked.facts.userId,
+    pageUrl: pageUrl("/dashboard/wallet"),
     contentId: "wallet",
+    value: decision.props.value || 0,
     detail: "wallet",
+    ip: hints.ip,
+    userAgent: hints.userAgent,
   });
-  if (saved !== "inserted") {
-    return { fire: false, duplicate: true, reason: saved, eventId: decision.eventId, eventName: "WalletDeposit", props: null };
+  if (!emitted.inserted) {
+    return { fire: false, duplicate: true, reason: emitted.reason, eventId: decision.eventId, eventName: "WalletDeposit", props: null };
   }
   return { fire: true, duplicate: false, reason: "credited", eventId: decision.eventId, eventName: "WalletDeposit", props: decision.props };
+}
+
+type EmitInput = {
+  eventName: ServerEventName;
+  eventId: string;
+  props: TikTokContent;
+  userId: string;
+  pageUrl: string;
+  contentId: string;
+  value: number;
+  detail: string;
+  ip?: string;
+  userAgent?: string;
+  fetchImpl?: typeof fetch;
+  attempts?: number;
+  sleep?: (ms: number) => Promise<void>;
+};
+
+export async function emitServerEvent(input: EmitInput) {
+  const saved = await savePixelClaim({
+    eventId: input.eventId,
+    eventName: input.eventName,
+    path: "",
+    value: input.value,
+    contentId: input.contentId,
+    detail: input.detail,
+  });
+  const delivery = await deliverStoredEvent(input);
+  return { inserted: saved === "inserted", accepted: delivery.accepted, reason: delivery.reason, attempts: delivery.attempts };
+}
+
+async function deliverStoredEvent(input: EmitInput) {
+  const token = readAccessToken();
+  const pixelId = tiktokPixelId();
+  const sql = await getSql();
+  if (!token || !pixelId) {
+    await sql.query(
+      `update shop_pixel_events set api_status = 'unconfigured', api_code = 'unconfigured', api_detail = $2, api_at = now()
+       where event_id = $1 and api_status in ('', 'error')`,
+      [input.eventId, "Events API token is not set"],
+    );
+    return { accepted: false, reason: "unconfigured", attempts: 0 };
+  }
+  if (!input.userId) {
+    await sql.query(
+      `update shop_pixel_events set api_status = 'error', api_code = 'missing', api_detail = 'missing customer key', api_at = now()
+       where event_id = $1 and api_status in ('', 'error', 'sending')`,
+      [input.eventId],
+    );
+    return { accepted: false, reason: "missing customer key", attempts: 0 };
+  }
+  const claimed = await sql.query<{ event_id: string }>(
+    `update shop_pixel_events set api_status = 'sending', api_at = now()
+     where event_id = $1 and (
+       api_status in ('', 'error')
+       or (api_status = 'sending' and (api_at is null or api_at < now() - interval '60 seconds'))
+     )
+     returning event_id`,
+    [input.eventId],
+  );
+  if (!claimed[0]) return { accepted: false, reason: "duplicate", attempts: 0 };
+  const body = buildEventsApiBody({
+    pixelId,
+    event: input.eventName,
+    eventId: input.eventId,
+    eventTime: Math.floor(Date.now() / 1000),
+    props: input.props,
+    pageUrl: input.pageUrl,
+    externalId: hashExternalId(input.userId),
+    ip: cleanIp(input.ip || ""),
+    userAgent: cleanAgent(input.userAgent || "", token),
+    testEventCode: readTestEventCode(),
+  });
+  const result = await postTikTokEvent({ body, token, fetchImpl: input.fetchImpl, attempts: input.attempts, sleep: input.sleep });
+  const detail = redactSecret(result.detail, token);
+  await sql.query(
+    `update shop_pixel_events set api_status = $2, api_code = $3, api_detail = $4, api_at = now() where event_id = $1`,
+    [input.eventId, result.accepted ? "accepted" : "error", result.code, detail],
+  );
+  return { accepted: result.accepted, reason: result.accepted ? "accepted" : detail || result.code, attempts: result.attempts };
+}
+
+export async function retryServerPixel(kind: "purchase" | "wallet", id: string) {
+  if (kind === "wallet") {
+    const { pixelDepositFacts } = await import("@/lib/shop-core.server");
+    const looked = await pixelDepositFacts(id);
+    if (looked.error || !looked.facts) return { accepted: false, reason: looked.error || "missing reference" };
+    if (await linkedPurchaseOrderId(looked.facts.reference)) return { accepted: false, reason: "purchase" };
+    const decision = walletTrackingDecision(looked.facts);
+    if (!decision.fire || !decision.props) return { accepted: false, reason: decision.reason };
+    const hints = await browserHints();
+    const emitted = await emitServerEvent({
+      eventName: "WalletDeposit",
+      eventId: decision.eventId,
+      props: decision.props,
+      userId: looked.facts.userId,
+      pageUrl: pageUrl("/dashboard/wallet"),
+      contentId: "wallet",
+      value: decision.props.value || 0,
+      detail: "wallet",
+      ip: hints.ip,
+      userAgent: hints.userAgent,
+    });
+    return { accepted: emitted.accepted, reason: emitted.reason };
+  }
+  const { pixelPurchaseFacts } = await import("@/lib/shop-core.server");
+  const looked = await pixelPurchaseFacts(id);
+  if (looked.error || !looked.facts) return { accepted: false, reason: looked.error || "missing order" };
+  const decision = purchaseTrackingDecision(looked.facts);
+  if (!decision.fire || !decision.props) return { accepted: false, reason: decision.reason };
+  const hints = await browserHints();
+  const emitted = await emitServerEvent({
+    eventName: "Purchase",
+    eventId: decision.eventId,
+    props: decision.props,
+    userId: looked.facts.userId,
+    pageUrl: pageUrl(`/purchase-result/${encodeURIComponent(looked.facts.orderId)}`),
+    contentId: decision.props.content_id,
+    value: decision.props.value || 0,
+    detail: "purchase",
+    ip: hints.ip,
+    userAgent: hints.userAgent,
+  });
+  return { accepted: emitted.accepted, reason: emitted.reason };
+}
+
+export async function reportSettledPaystack(reference: string) {
+  const clean = String(reference || "").replace(/[^\w-]/g, "").slice(0, 80);
+  if (!clean) return { sent: false, accepted: false, reason: "missing reference" };
+  const sql = await getSql();
+  const deposits = await sql.query<{ reference: string; user_id: string; credit: number; status: string; product_id: string }>(
+    "select reference, user_id, credit, status, product_id from shop_deposits where reference = $1",
+    [clean],
+  );
+  const deposit = deposits[0];
+  if (!deposit || deposit.status !== "credited") return { sent: false, accepted: false, reason: "unverified" };
+  const orderId = await linkedPurchaseOrderId(clean);
+  if (orderId) {
+    const order = await readShopOrder(orderId);
+    if (!order || order.userId !== deposit.user_id) return { sent: false, accepted: false, reason: "missing order" };
+    const { purchaseView } = await import("@/lib/fulfilment");
+    const view = purchaseView(order, order.messages || []);
+    const decision = purchaseTrackingDecision({
+      orderId: order.id,
+      productId: order.productId || "",
+      title: view.title,
+      service: view.service || order.service || "",
+      category: order.category,
+      amount: Math.round(Number(order.amount) || 0),
+      status: order.status,
+      phase: view.phase,
+      quantity: 1,
+    });
+    if (!decision.fire || !decision.props) return { sent: false, accepted: false, reason: decision.reason };
+    const emitted = await emitServerEvent({
+      eventName: "Purchase",
+      eventId: decision.eventId,
+      props: decision.props,
+      userId: order.userId,
+      pageUrl: pageUrl(`/purchase-result/${encodeURIComponent(order.id)}`),
+      contentId: decision.props.content_id,
+      value: decision.props.value || 0,
+      detail: "purchase",
+    });
+    return { sent: true, accepted: emitted.accepted, reason: emitted.reason, duplicate: !emitted.inserted };
+  }
+  if (deposit.product_id) {
+    return { sent: false, accepted: false, reason: "purchase pending" };
+  }
+  const decision = walletTrackingDecision({ reference: deposit.reference, amount: Number(deposit.credit) || 0, status: deposit.status });
+  if (!decision.fire || !decision.props) return { sent: false, accepted: false, reason: decision.reason };
+  const emitted = await emitServerEvent({
+    eventName: "WalletDeposit",
+    eventId: decision.eventId,
+    props: decision.props,
+    userId: deposit.user_id,
+    pageUrl: pageUrl("/dashboard/wallet"),
+    contentId: "wallet",
+    value: decision.props.value || 0,
+    detail: "wallet",
+  });
+  return { sent: true, accepted: emitted.accepted, reason: emitted.reason, duplicate: !emitted.inserted };
+}
+
+async function linkedPurchaseOrderId(reference: string) {
+  const sql = await getSql();
+  const rows = await sql.query<{ order_id: string }>("select order_id from shop_idempotency where key = $1", [`paystack:${reference}`.slice(0, 80)]);
+  return String(rows[0]?.order_id || "");
+}
+
+async function readShopOrder(orderId: string) {
+  const sql = await getSql();
+  const rows = await sql.query<{ doc: string }>("select doc from shop_state where id = 'main'", []);
+  try {
+    const doc = rows[0]?.doc ? JSON.parse(rows[0].doc) as { orders?: Array<{ id: string; userId: string; productId?: string; title?: string; service?: string; category: string; amount: number; status: string; phone?: string; code?: string; server?: string; network?: string; detail?: string; providerStatus?: string; providerOrderId?: string; delivery?: string; country?: string; messages?: { at: string; sender: string; text: string; code: string }[]; createdAt?: string; expiresAt?: string }> } : null;
+    return doc?.orders?.find((item) => item.id === orderId) || null;
+  } catch {
+    return null;
+  }
+}
+
+function pageUrl(path: string) {
+  return `${siteOrigin()}${path.startsWith("/") ? path : `/${path}`}`;
+}
+
+function siteOrigin() {
+  const raw = String(process.env.APP_URL || "https://veri-logs.com").trim();
+  try {
+    return new URL(raw.includes("://") ? raw : `https://${raw}`).origin;
+  } catch {
+    return "https://veri-logs.com";
+  }
+}
+
+function cleanIp(value: string) {
+  const ip = String(value || "").split(",")[0].trim();
+  return /^[\d.a-fA-F:]{3,64}$/.test(ip) ? ip : "";
+}
+
+function cleanAgent(value: string, token: string) {
+  const agent = String(value || "").replace(/[\r\n]/g, " ").trim().slice(0, 180);
+  if (!agent || (token && agent.includes(token))) return "";
+  return agent;
+}
+
+async function browserHints() {
+  try {
+    const { getRequest } = await import("@tanstack/react-start/server");
+    const request = getRequest();
+    if (!request) return { ip: "", userAgent: "" };
+    return {
+      ip: cleanIp(request.headers.get("x-forwarded-for") || ""),
+      userAgent: request.headers.get("user-agent") || "",
+    };
+  } catch {
+    return { ip: "", userAgent: "" };
+  }
 }
 
 export async function pixelDeskData() {
@@ -161,34 +419,59 @@ export async function pixelDeskData() {
     pixelId: pixelId || "",
     pixelName: "VERILOGS",
     eventsApi: false,
+    eventsApiTest: false,
     events: [...TIKTOK_EVENTS],
     omitted: [
       { event: "AddToCart", reason: "Verilogs has no cart. Purchases go straight to checkout." },
       { event: "AddPaymentInfo", reason: "Card details are entered on Paystack, not on Verilogs." },
     ],
     lastSent: null as { eventName: string; eventId: string; at: string; value: number; contentId: string } | null,
+    lastServer: null as { eventName: string; eventId: string; at: string; value: number; contentId: string; apiCode: string } | null,
+    lastFailed: null as { eventName: string; eventId: string; at: string; value: number; contentId: string; apiCode: string; detail: string } | null,
     duplicates: 0,
     errors: 0,
+    apiErrors: 0,
     sent: 0,
-    rows: [] as { eventId: string; eventName: string; status: string; path: string; value: number; contentId: string; detail: string; at: string }[],
+    rows: [] as { eventId: string; eventName: string; status: string; path: string; value: number; contentId: string; detail: string; at: string; apiStatus: string; apiCode: string; apiDetail: string }[],
   };
   if (!admin) return empty;
   const sql = await getSql();
+  const token = readAccessToken();
   const counts = await sql.query<{ status: string; n: number }>(
     "select status, count(*)::int as n from shop_pixel_events group by status",
   );
   const byStatus = new Map(counts.map((row) => [row.status, Number(row.n) || 0]));
+  const apiCounts = await sql.query<{ api_status: string; n: number }>(
+    "select api_status, count(*)::int as n from shop_pixel_events where api_status <> '' group by api_status",
+  );
+  const byApi = new Map(apiCounts.map((row) => [row.api_status, Number(row.n) || 0]));
   const last = await sql.query<{ event_name: string; event_id: string; created_at: string | Date; value_ngn: number; content_id: string }>(
     "select event_name, event_id, created_at, value_ngn, content_id from shop_pixel_events where status = 'sent' order by created_at desc limit 1",
   );
+  const lastServer = await sql.query<{ event_name: string; event_id: string; api_at: string | Date | null; created_at: string | Date; value_ngn: number; content_id: string; api_code: string }>(
+    "select event_name, event_id, api_at, created_at, value_ngn, content_id, api_code from shop_pixel_events where api_status = 'accepted' order by coalesce(api_at, created_at) desc limit 1",
+  );
+  const lastFailed = await sql.query<{ event_name: string; event_id: string; api_at: string | Date | null; created_at: string | Date; value_ngn: number; content_id: string; api_code: string; api_detail: string }>(
+    "select event_name, event_id, api_at, created_at, value_ngn, content_id, api_code, api_detail from shop_pixel_events where api_status = 'error' order by coalesce(api_at, created_at) desc limit 1",
+  );
   const rows = await sql.query<{
     event_id: string; event_name: string; status: string; path: string; value_ngn: number; content_id: string; detail: string; created_at: string | Date;
-  }>("select event_id, event_name, status, path, value_ngn, content_id, detail, created_at from shop_pixel_events order by created_at desc limit 40");
-  const stamp = (value: string | Date) => value instanceof Date ? value.toISOString() : String(value || "");
+    api_status: string; api_code: string; api_detail: string;
+  }>("select event_id, event_name, status, path, value_ngn, content_id, detail, created_at, api_status, api_code, api_detail from shop_pixel_events order by created_at desc limit 40");
+  const stamp = (value: string | Date | null | undefined) => value instanceof Date ? value.toISOString() : String(value || "");
+  const serverOf = (row: { event_name: string; event_id: string; api_at: string | Date | null; created_at: string | Date; value_ngn: number; content_id: string; api_code: string }) => ({
+    eventName: row.event_name,
+    eventId: row.event_id,
+    at: stamp(row.api_at || row.created_at),
+    value: Number(row.value_ngn) || 0,
+    contentId: row.content_id,
+    apiCode: row.api_code,
+  });
   return {
     ...empty,
     error: null as string | null,
-    eventsApi: !!(process.env.TIKTOK_EVENTS_API_TOKEN || process.env.TIKTOK_ACCESS_TOKEN),
+    eventsApi: !!token,
+    eventsApiTest: !!readTestEventCode(),
     lastSent: last[0] ? {
       eventName: last[0].event_name,
       eventId: last[0].event_id,
@@ -196,8 +479,11 @@ export async function pixelDeskData() {
       value: Number(last[0].value_ngn) || 0,
       contentId: last[0].content_id,
     } : null,
+    lastServer: lastServer[0] ? serverOf(lastServer[0]) : null,
+    lastFailed: lastFailed[0] ? { ...serverOf(lastFailed[0]), detail: redactSecret(lastFailed[0].api_detail, token) } : null,
     duplicates: byStatus.get("duplicate") || 0,
     errors: byStatus.get("error") || 0,
+    apiErrors: byApi.get("error") || 0,
     sent: byStatus.get("sent") || 0,
     rows: rows.map((row) => ({
       eventId: row.event_id,
@@ -206,8 +492,11 @@ export async function pixelDeskData() {
       path: row.path,
       value: Number(row.value_ngn) || 0,
       contentId: row.content_id,
-      detail: row.detail,
+      detail: redactSecret(row.detail, token),
       at: stamp(row.created_at),
+      apiStatus: row.api_status || "",
+      apiCode: row.api_code || "",
+      apiDetail: redactSecret(row.api_detail || "", token),
     })),
   };
 }

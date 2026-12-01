@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { pixelClaim, pixelFinish, pixelNote } from "@/lib/shop-fns";
+import { pixelApiRetry, pixelClaim, pixelFinish, pixelNote } from "@/lib/shop-fns";
 import {
   contentParams,
   isOperationalCategory,
@@ -245,7 +245,12 @@ const TERMINAL = new Set(["refunded", "cancelled", "expired", "failed", "retired
 
 async function trackConfirmed(kind: "purchase" | "wallet", id: string) {
   const eventKey = `${kind === "wallet" ? "wallet" : "purchase"}:${id}`;
-  if (!id || remembered(eventKey) || inflight.has(eventKey)) return;
+  if (!id) return;
+  if (remembered(eventKey)) {
+    if (sessionOnce(`ttq:api-retry:${eventKey}`)) void pixelApiRetry({ data: { kind, id } }).catch(() => undefined);
+    return;
+  }
+  if (inflight.has(eventKey)) return;
   inflight.add(eventKey);
   try {
     const res = await pixelClaim({ data: { kind, id } });

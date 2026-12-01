@@ -1449,6 +1449,7 @@ export async function pixelPurchaseFacts(orderId: string) {
       status: order.status,
       phase: view.phase,
       quantity: 1,
+      userId: session.userId,
     },
   };
 }
@@ -1464,7 +1465,7 @@ export async function pixelDepositFacts(reference: string) {
   if (!row || row.user_id !== session.userId) return { error: "That deposit was not found on this account." as string, facts: null };
   return {
     error: null as string | null,
-    facts: { reference: row.reference, amount: Math.round(Number(row.credit) || 0), status: row.status },
+    facts: { reference: row.reference, amount: Math.round(Number(row.credit) || 0), status: row.status, userId: session.userId },
   };
 }
 
@@ -1676,6 +1677,14 @@ export async function creditFromWebhook(raw: string, signature: string | null) {
     await recordWebhook({ provider: "paystack", eventKey: event.reference, status: logged, summary: `charge.success ${event.reference}`, error: logged === "failed" ? "Not credited" : "" });
   } catch (err) {
     console.error("paystack webhook log skipped", err instanceof Error ? err.message : err);
+  }
+  if (logged === "ok") {
+    try {
+      const { reportSettledPaystack } = await import("@/lib/tiktok-log.server");
+      await reportSettledPaystack(event.reference);
+    } catch (err) {
+      console.error("TikTok event skipped", err instanceof Error ? err.message : "failed");
+    }
   }
   return shouldAckWebhook({
     signatureOk: true,
