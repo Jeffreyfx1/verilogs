@@ -5,6 +5,7 @@ import { buyRentNumber, cancelRentNumber, finishRentNumber, listRentCountries, l
 import { naira, when } from "@/lib/money";
 import { flagEmoji, rentSearchHit } from "@/lib/rent";
 import { useStore, useUser } from "@/lib/store";
+import { trackCheckout, useCatalogueSearch, useViewContent } from "@/lib/tiktok-client";
 import { inputClass } from "@/components/ui";
 import { OperatorCard, operatorLabel } from "@/components/operator-card";
 import { rankOperators } from "@/lib/fivesim-rates";
@@ -53,6 +54,9 @@ function RentPage() {
   useServiceHold(opening);
   const selectedCountry = countries.find((row) => row.slug === country);
   const selected = services.find((row) => row.id === serviceId);
+  useViewContent(selected ? { id: selected.id, name: selected.service, category: "rent", value: selected.price } : null);
+  useCatalogueSearch("rent", serviceQ);
+  useCatalogueSearch("rent-country", countryQ);
 
   useEffect(() => {
     listRentCountries().then((res) => {
@@ -219,6 +223,7 @@ function RentPage() {
                         toast.error("Insufficient balance. Top up your balance to make this purchase.");
                         return;
                       }
+                      trackCheckout({ id: offer.id, name: selected?.service || operatorLabel(offer.operator), category: "rent", value: offer.price, quantity: 1 });
                       void buy(offer);
                     }}
                   />

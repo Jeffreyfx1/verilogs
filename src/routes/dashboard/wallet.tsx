@@ -6,6 +6,7 @@ import { naira, when } from "@/lib/money";
 import { topupQuote } from "@/lib/catalog";
 import { beginPaystack, confirmPaystack, hostStatus, purchasePreview } from "@/lib/shop-fns";
 import { useStore, useUser } from "@/lib/store";
+import { trackCheckout, trackWalletDeposit } from "@/lib/tiktok-client";
 
 export const Route = createFileRoute("/dashboard/wallet")({ component: WalletPage });
 
@@ -48,12 +49,17 @@ function WalletPage() {
     confirmPaystack({ data: { reference } })
       .then((res) => {
         if ("state" in res && res.state) adopt(res.state);
-        if ("error" in res && res.error) toast.error(res.error);
-        else if ("bought" in res && res.bought && "orderId" in res && res.orderId) {
-          nav({ to: "/purchase-result/$orderId", params: { orderId: res.orderId } });
-          return;
-        } else if ("bought" in res && res.bought) toast.success("Paid. The number is in Active numbers.");
-        else toast.success("Paystack confirmed the top up");
+        if ("bought" in res && res.bought) {
+          if ("error" in res && res.error) toast.error(res.error);
+          else if ("orderId" in res && res.orderId) {
+            nav({ to: "/purchase-result/$orderId", params: { orderId: res.orderId } });
+            return;
+          } else toast.success("Paid. The number is in Active numbers.");
+        } else {
+          if ("error" in res && res.error) toast.error(res.error);
+          else toast.success("Paystack confirmed the top up");
+          trackWalletDeposit(reference);
+        }
         window.history.replaceState({}, "", id ? `/dashboard/wallet?product=${encodeURIComponent(id)}` : "/dashboard/wallet");
       })
       .catch(() => toast.error("Could not confirm the Paystack payment."));
@@ -66,7 +72,10 @@ function WalletPage() {
     try {
       const res = await beginPaystack({ data: { amount: value, productId } });
       if (res.error || !res.url) toast.error(res.error || "Paystack did not return a checkout link.");
-      else window.location.href = res.url;
+      else {
+        trackCheckout({ id: productId || "wallet", name: item || "Wallet top up", category: "wallet", value: quote.credit, quantity: 1 });
+        window.location.href = res.url;
+      }
     } catch {
       toast.error("Could not start Paystack.");
     } finally {
@@ -76,6 +85,8 @@ function WalletPage() {
   const payFromWallet = async () => {
     setBusy(true);
     try {
+      const priced = preview && preview.error == null && "price" in preview ? preview : null;
+      if (priced) trackCheckout({ id: productId, name: priced.name || priced.service || "Number", category: "number", value: priced.price, quantity: 1 });
       const res = await buy(productId, {});
       if (res.error) toast.error(res.error);
       else if (res.orderId) nav({ to: "/purchase-result/$orderId", params: { orderId: res.orderId } });

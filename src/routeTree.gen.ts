@@ -39,6 +39,7 @@ import { Route as AdminImportRouteImport } from './routes/admin/import'
 import { Route as AdminLogosRouteImport } from './routes/admin/logos'
 import { Route as AdminMappingRouteImport } from './routes/admin/mapping'
 import { Route as AdminOrdersRouteImport } from './routes/admin/orders'
+import { Route as AdminPixelRouteImport } from './routes/admin/pixel'
 import { Route as AdminReferralsRouteImport } from './routes/admin/referrals'
 import { Route as AdminRentRouteImport } from './routes/admin/rent'
 import { Route as AdminVeraRouteImport } from './routes/admin/vera'
@@ -221,6 +222,11 @@ const AdminMappingRoute = AdminMappingRouteImport.update({
 const AdminOrdersRoute = AdminOrdersRouteImport.update({
   id: '/orders',
   path: '/orders',
+  getParentRoute: () => AdminRoute,
+} as any)
+const AdminPixelRoute = AdminPixelRouteImport.update({
+  id: '/pixel',
+  path: '/pixel',
   getParentRoute: () => AdminRoute,
 } as any)
 const AdminReferralsRoute = AdminReferralsRouteImport.update({
@@ -419,6 +425,7 @@ export interface FileRoutesByFullPath {
   '/admin/logos': typeof AdminLogosRoute
   '/admin/mapping': typeof AdminMappingRoute
   '/admin/orders': typeof AdminOrdersRoute
+  '/admin/pixel': typeof AdminPixelRoute
   '/admin/referrals': typeof AdminReferralsRoute
   '/admin/rent': typeof AdminRentRoute
   '/admin/vera': typeof AdminVeraRoute
@@ -482,6 +489,7 @@ export interface FileRoutesByTo {
   '/admin/logos': typeof AdminLogosRoute
   '/admin/mapping': typeof AdminMappingRoute
   '/admin/orders': typeof AdminOrdersRoute
+  '/admin/pixel': typeof AdminPixelRoute
   '/admin/referrals': typeof AdminReferralsRoute
   '/admin/rent': typeof AdminRentRoute
   '/admin/vera': typeof AdminVeraRoute
@@ -548,6 +556,7 @@ export interface FileRoutesById {
   '/admin/logos': typeof AdminLogosRoute
   '/admin/mapping': typeof AdminMappingRoute
   '/admin/orders': typeof AdminOrdersRoute
+  '/admin/pixel': typeof AdminPixelRoute
   '/admin/referrals': typeof AdminReferralsRoute
   '/admin/rent': typeof AdminRentRoute
   '/admin/vera': typeof AdminVeraRoute
@@ -615,6 +624,7 @@ export interface FileRouteTypes {
     | '/admin/logos'
     | '/admin/mapping'
     | '/admin/orders'
+    | '/admin/pixel'
     | '/admin/referrals'
     | '/admin/rent'
     | '/admin/vera'
@@ -678,6 +688,7 @@ export interface FileRouteTypes {
     | '/admin/logos'
     | '/admin/mapping'
     | '/admin/orders'
+    | '/admin/pixel'
     | '/admin/referrals'
     | '/admin/rent'
     | '/admin/vera'
@@ -743,6 +754,7 @@ export interface FileRouteTypes {
     | '/admin/logos'
     | '/admin/mapping'
     | '/admin/orders'
+    | '/admin/pixel'
     | '/admin/referrals'
     | '/admin/rent'
     | '/admin/vera'
@@ -1019,6 +1031,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminOrdersRouteImport
       parentRoute: typeof AdminRoute
     }
+    '/admin/pixel': {
+      id: '/admin/pixel'
+      path: '/pixel'
+      fullPath: '/admin/pixel'
+      preLoaderRoute: typeof AdminPixelRouteImport
+      parentRoute: typeof AdminRoute
+    }
     '/admin/referrals': {
       id: '/admin/referrals'
       path: '/referrals'
@@ -1278,6 +1297,7 @@ interface AdminRouteChildren {
   AdminLogosRoute: typeof AdminLogosRoute
   AdminMappingRoute: typeof AdminMappingRoute
   AdminOrdersRoute: typeof AdminOrdersRoute
+  AdminPixelRoute: typeof AdminPixelRoute
   AdminReferralsRoute: typeof AdminReferralsRoute
   AdminRentRoute: typeof AdminRentRoute
   AdminVeraRoute: typeof AdminVeraRoute
@@ -1301,6 +1321,7 @@ const AdminRouteChildren: AdminRouteChildren = {
   AdminLogosRoute: AdminLogosRoute,
   AdminMappingRoute: AdminMappingRoute,
   AdminOrdersRoute: AdminOrdersRoute,
+  AdminPixelRoute: AdminPixelRoute,
   AdminReferralsRoute: AdminReferralsRoute,
   AdminRentRoute: AdminRentRoute,
   AdminVeraRoute: AdminVeraRoute,

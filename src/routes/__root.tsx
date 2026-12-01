@@ -6,6 +6,7 @@ import { AppBoot } from "@/components/app-boot";
 import { DeviceFrame } from "@/components/device-picker";
 import { SupportBot } from "@/components/support-bot";
 import { PwaRegister } from "@/components/pwa-register";
+import { TikTokPixel } from "@/components/tiktok-pixel";
 import { RouteProgress } from "@/components/route-progress";
 import { ServiceLoadingOverlay } from "@/components/service-nav";
 import appCss from "../styles.css?url";
@@ -53,6 +54,7 @@ function RootComponent() {
         <ServiceLoadingOverlay />
         <PreviewHostBridge />
         <PwaRegister />
+        <TikTokPixel />
         <AuthProvider>
           <DeviceFrame>
             <AppBoot>

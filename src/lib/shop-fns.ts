@@ -122,6 +122,44 @@ export const confirmPaystack = createServerFn({ method: "POST" })
     return creditPaystack(data.reference, "session");
   });
 
+export const pixelClaim = createServerFn({ method: "POST" })
+  .validator((input: { kind?: string; id?: string }) => ({
+    kind: input?.kind === "wallet" ? "wallet" as const : "purchase" as const,
+    id: String(input?.id || "").slice(0, 80),
+  }))
+  .handler(async ({ data }) => {
+    const { claimPixel } = await import("@/lib/tiktok-log.server");
+    return claimPixel(data.kind, data.id);
+  });
+
+export const pixelFinish = createServerFn({ method: "POST" })
+  .validator((input: { eventId?: string; status?: string }) => ({
+    eventId: String(input?.eventId || "").slice(0, 120),
+    status: input?.status === "error" ? "error" as const : "sent" as const,
+  }))
+  .handler(async ({ data }) => {
+    const { finishPixelEvent } = await import("@/lib/tiktok-log.server");
+    return finishPixelEvent(data.eventId, data.status);
+  });
+
+export const pixelNote = createServerFn({ method: "POST" })
+  .validator((input: { eventName?: string; path?: string; contentId?: string; value?: number; query?: string }) => ({
+    eventName: String(input?.eventName || "").slice(0, 40),
+    path: String(input?.path || "").split("?")[0].slice(0, 120),
+    contentId: String(input?.contentId || "").slice(0, 120),
+    value: Math.round(Number(input?.value) || 0),
+    query: String(input?.query || "").slice(0, 80),
+  }))
+  .handler(async ({ data }) => {
+    const { noteSoftPixel } = await import("@/lib/tiktok-log.server");
+    return noteSoftPixel(data);
+  });
+
+export const pixelDesk = createServerFn({ method: "GET" }).handler(async () => {
+  const { pixelDeskData } = await import("@/lib/tiktok-log.server");
+  return pixelDeskData();
+});
+
 export const adminCustomerCounts = createServerFn({ method: "GET" }).handler(async () => {
   const { adminContext } = await core();
   const admin = await adminContext();

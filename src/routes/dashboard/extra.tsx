@@ -13,6 +13,7 @@ import { onShelf, type Shelf } from "@/lib/shelves";
 import { EMPTY_CATEGORY, mergeCategories, rowsOf } from "@/lib/shelf-nav";
 import { withTimeout } from "@/lib/with-timeout";
 import { useStore, useUser } from "@/lib/store";
+import { trackCheckout, useCatalogueSearch, useViewContent } from "@/lib/tiktok-client";
 
 export const Route = createFileRoute("/dashboard/extra")({ component: ExtraPage });
 
@@ -168,6 +169,10 @@ export function Marketplace({ kind }: { kind: Shelf }) {
     };
   }, [q, kind, after, attempt, sub]);
 
+  const trackable = open && (open.category === "logs" || open.category === "vpn") ? open : null;
+  useViewContent(trackable ? { id: trackable.id, name: trackable.name, category: trackable.category, value: trackable.price } : null);
+  useCatalogueSearch(kind === "smm" ? "" : "logs", q);
+
   const items = useMemo(() => {
     if (failed) {
       const needle = q.trim().toLowerCase();
@@ -232,6 +237,9 @@ export function Marketplace({ kind }: { kind: Shelf }) {
       : "";
     const total = orderTotal(row, qty, comments, Number(smax) || 0, Number(posts) || 0, settings, rateFor(row).currency, rateFor(row).usdRate).price;
     if ((user?.balance || 0) < total) return;
+    if (row.category === "logs" || row.category === "vpn") {
+      trackCheckout({ id: row.id, name: row.name, category: row.category, value: total, quantity: row.category === "logs" ? qty : 1 });
+    }
     setBuying(row.id);
     let err = "";
     let lastId = "";
@@ -259,6 +267,9 @@ export function Marketplace({ kind }: { kind: Shelf }) {
     if (paying || buying) return;
     const price = orderTotal(row, qty, comments, Number(smax) || 0, Number(posts) || 0, settings, rateFor(row).currency, rateFor(row).usdRate).price;
     if (price < 100) return toast.error("This product price is not ready for Paystack yet.");
+    if (row.category === "logs" || row.category === "vpn") {
+      trackCheckout({ id: row.id, name: row.name, category: row.category, value: price, quantity: qty });
+    }
     setPaying(true);
     try {
       const res = await beginPaystack({ data: { amount: price } });

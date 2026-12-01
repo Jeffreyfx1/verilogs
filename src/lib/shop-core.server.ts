@@ -1421,6 +1421,53 @@ async function finishPaidNumber(doc: Data, userId: string, productId: string, re
   return { data: bought.data, bought: true, error: null, orderId: bought.orderId || "" };
 }
 
+export async function pixelPurchaseFacts(orderId: string) {
+  const clean = String(orderId || "").slice(0, 80);
+  const session = await readSession();
+  if (!session.userId) return { error: "Sign in first." as string, facts: null };
+  const sql = await getSql();
+  const rows = await sql<{ doc: string }>`select doc from shop_state where id = 'main'`;
+  let order: Order | undefined;
+  try {
+    const doc = rows[0]?.doc ? JSON.parse(rows[0].doc) as { orders?: Order[] } : null;
+    order = doc?.orders?.find((item) => item.id === clean);
+  } catch {
+    order = undefined;
+  }
+  if (!order || order.userId !== session.userId) return { error: "That purchase was not found on this account." as string, facts: null };
+  const { purchaseView } = await import("@/lib/fulfilment");
+  const view = purchaseView(order, order.messages || []);
+  return {
+    error: null as string | null,
+    facts: {
+      orderId: order.id,
+      productId: order.productId || "",
+      title: view.title,
+      service: view.service || order.service || "",
+      category: order.category,
+      amount: Math.round(Number(order.amount) || 0),
+      status: order.status,
+      phase: view.phase,
+      quantity: 1,
+    },
+  };
+}
+
+export async function pixelDepositFacts(reference: string) {
+  const clean = String(reference || "").replace(/[^\w-]/g, "").slice(0, 80);
+  const session = await readSession();
+  if (!session.userId || !clean) return { error: "Sign in first." as string, facts: null };
+  const sql = await getSql();
+  const rows = await sql<{ reference: string; user_id: string; credit: number; status: string }>`
+    select reference, user_id, credit, status from shop_deposits where reference = ${clean}`;
+  const row = rows[0];
+  if (!row || row.user_id !== session.userId) return { error: "That deposit was not found on this account." as string, facts: null };
+  return {
+    error: null as string | null,
+    facts: { reference: row.reference, amount: Math.round(Number(row.credit) || 0), status: row.status },
+  };
+}
+
 export async function openPurchase(orderId: string, refresh: boolean) {
   const session = await readSession();
   if (!session.userId) return { error: "Sign in first.", view: null };

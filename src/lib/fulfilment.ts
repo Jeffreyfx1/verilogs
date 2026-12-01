@@ -22,6 +22,7 @@ export type PurchaseOrder = {
   delivery?: string;
   country?: string;
   service?: string;
+  productId?: string;
   messages?: SmsMessage[];
   createdAt?: string;
   expiresAt?: string;
@@ -37,6 +38,7 @@ export type PurchaseView = {
   server: string;
   country: string;
   service: string;
+  productId: string;
   network: string;
   phone: string;
   reference: string;
@@ -145,6 +147,7 @@ export function purchaseView(order: PurchaseOrder, messages: SmsMessage[] = [], 
     server: customerLogs ? "" : (order.server || ""),
     country: order.country || "",
     service: customerLogs ? hideSupplier(order.service || "", supplier) : (order.service || ""),
+    productId: String(order.productId || ""),
     network: customerLogs ? hideSupplier(order.network || "", supplier) : (order.network || ""),
     phone: kind === "number" || kind === "data" ? phone : phone,
     reference: customerLogs ? "" : reference,

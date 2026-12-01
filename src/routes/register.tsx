@@ -7,6 +7,7 @@ import { PromoBanners } from "@/components/promos";
 import { Button, Field, inputClass, Logo } from "@/components/ui";
 import { normalizeReferralCode } from "@/lib/referral";
 import { useStore, useUser } from "@/lib/store";
+import { trackRegistration } from "@/lib/tiktok-client";
 
 export const Route = createFileRoute("/register")({
   validateSearch: (search: Record<string, unknown>): { ref?: string } => {
@@ -54,7 +55,10 @@ function RegisterPage() {
     try {
       const err = await register({ ...form, remember, referral });
       if (err) toast.error(err);
-      else nav({ to: "/dashboard" });
+      else {
+        trackRegistration();
+        nav({ to: "/dashboard" });
+      }
     } catch {
       toast.error("Could not reach the shop. Try again.");
     } finally {

@@ -10,7 +10,8 @@ import { naira } from "@/lib/money";
 import { browseNumbers } from "@/lib/shop-fns";
 import { restoreSlot, type NumberSlot } from "@/lib/number-slots";
 import { withTimeout } from "@/lib/with-timeout";
-import { useServers, useStore, useUser } from "@/lib/store";
+import { useStore, useUser, useServers } from "@/lib/store";
+import { trackCheckout, useCatalogueSearch, useViewContent } from "@/lib/tiktok-client";
 
 export const Route = createFileRoute("/dashboard/numbers")({
   validateSearch: (search: Record<string, unknown>) => ({
@@ -282,6 +283,11 @@ function NumbersPage() {
       });
   };
 
+  const cheapest = operators.reduce((low, op) => (op.price > 0 && (low === 0 || op.price < low) ? op.price : low), 0);
+  useViewContent(picked && service && !loadingOps ? { id: `${want}:${countryName}:${service}`, name: service, category: want, value: cheapest || undefined } : null);
+  useCatalogueSearch(usa ? "usa" : "numbers", serviceQ);
+  useCatalogueSearch(usa ? "usa-country" : "numbers-country", countryQ);
+
   if (kind === "rent") return <p className="text-sm text-muted">Opening Rent numbers…</p>;
 
   const shownCountries = countries.filter((c) => countryHit(c.country, countryQ));
@@ -412,6 +418,7 @@ function NumbersPage() {
                       toast.error("Insufficient balance. Top up your balance to make this purchase.");
                       return;
                     }
+                    trackCheckout({ id: op.id, name: service || operatorLabel(op.operator), category: want, value: op.price, quantity: 1 });
                     setBuying(op.id);
                     void buy(op.id, {}).then((res) => {
                       setBuying("");

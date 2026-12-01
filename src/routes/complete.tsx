@@ -3,6 +3,7 @@ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { Button, Field, inputClass, Logo } from "@/components/ui";
 import { useStore } from "@/lib/store";
+import { trackRegistration } from "@/lib/tiktok-client";
 
 export const Route = createFileRoute("/complete")({ component: CompletePage });
 
@@ -27,7 +28,10 @@ function CompletePage() {
     if (phone.trim().length < 8) return toast.error("Enter the phone number on the account.");
     const err = await complete({ name, phone });
     if (err) toast.error(err);
-    else nav({ to: "/dashboard" });
+    else {
+      trackRegistration();
+      nav({ to: "/dashboard" });
+    }
   };
 
   if (!ready || !draft) return null;

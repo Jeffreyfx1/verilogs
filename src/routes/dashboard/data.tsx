@@ -7,6 +7,7 @@ import type { Product } from "@/lib/catalog";
 import { naira } from "@/lib/money";
 import { listShelf } from "@/lib/shop-fns";
 import { useStore } from "@/lib/store";
+import { trackCheckout, useCatalogueSearch, useViewContent } from "@/lib/tiktok-client";
 
 export const Route = createFileRoute("/dashboard/data")({ component: DataPage });
 
@@ -77,10 +78,14 @@ function DataPage() {
     if (!needle) return true;
     return `${item.name} ${planSize(item.name, item.network)} ${item.validity} ${planType(item)}`.toLowerCase().includes(needle);
   });
+  useViewContent(selected ? { id: `data:${selected}`, name: `${selected} data`, category: "data" } : null);
+  useCatalogueSearch("data", q);
 
   const purchase = async (id: string) => {
     if (buying) return;
     if (phone.trim().length < 8) return toast.error("Enter the phone number that should receive the data.");
+    const plan = plans.find((item) => item.id === id);
+    if (plan) trackCheckout({ id: plan.id, name: plan.name, category: "data", value: plan.price, quantity: 1 });
     setBuying(id);
     const res = await buy(id, { phone });
     setBuying("");

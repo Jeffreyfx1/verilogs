@@ -5,6 +5,7 @@ import { Guard } from "@/components/guard";
 import { purchaseResult, cancelRentNumber, finishRentNumber, cancelServer1Number, cancelUsaNumber } from "@/lib/shop-fns";
 import { naira, when } from "@/lib/money";
 import { useStore } from "@/lib/store";
+import { trackPurchase } from "@/lib/tiktok-client";
 
 export const Route = createFileRoute("/purchase-result/$orderId")({
   component: () => (
@@ -70,6 +71,11 @@ function ResultPage() {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [view?.kind, view?.phase, view?.expiresAt]);
+
+  useEffect(() => {
+    if (!view?.orderId) return;
+    trackPurchase(view.orderId);
+  }, [view?.orderId, view?.status, view?.phase]);
 
   const cancelNumber = async () => {
     setActing("number");
