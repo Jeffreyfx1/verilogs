@@ -121,6 +121,7 @@ export async function beginPurchaseKey(input: { key: string; userId: string; pro
   const prev = await sql.query<{ status: string }>("select status from shop_idempotency where key = $1", [key]);
   const status = prev[0]?.status || "";
   if (status === "completed") return "completed" as const;
+  if (status === "needs_review") return "review" as const;
   if (status === "failed") {
     await sql.query("update shop_idempotency set status = 'started', product_id = $2, order_id = '', provider_order_id = '', detail = '' where key = $1 and status = 'failed'", [key, input.productId]);
     return "new" as const;
@@ -128,7 +129,7 @@ export async function beginPurchaseKey(input: { key: string; userId: string; pro
   return "busy" as const;
 }
 
-export async function markPurchaseKey(key: string, status: "failed" | "completed" | "needs_reconcile", patch?: { orderId?: string; providerOrderId?: string; amount?: number; detail?: string }) {
+export async function markPurchaseKey(key: string, status: "failed" | "completed" | "needs_reconcile" | "needs_review", patch?: { orderId?: string; providerOrderId?: string; amount?: number; detail?: string }) {
   if (!key) return;
   const sql = await getSql();
   await sql.query(

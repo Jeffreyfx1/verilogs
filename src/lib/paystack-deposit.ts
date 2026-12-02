@@ -75,7 +75,7 @@ export function resolveDepositAccount(input: {
   customerEmail: string;
   storedUserId: string;
   users: { id: string; email: string; role: string }[];
-}): { userId: string } | { error: string } {
+}): { userId: string; emailNote?: string } | { error: string } {
   const email = input.customerEmail.trim().toLowerCase();
   const stored = input.storedUserId.trim();
   const meta = input.metadataUserId.trim();
@@ -84,7 +84,9 @@ export function resolveDepositAccount(input: {
   if (userId) {
     const user = input.users.find((item) => item.id === userId);
     if (!user) return { error: "Account not found for this payment." };
-    if (email && user.email.trim().toLowerCase() !== email) return { error: "Paystack email does not match the account on this payment." };
+    const emailDiffers = !!(email && user.email.trim().toLowerCase() !== email);
+    if (emailDiffers && !stored) return { error: "Paystack email does not match the account on this payment." };
+    if (emailDiffers) return { userId: user.id, emailNote: "Paystack email differs from the account. The checkout was started by this account, so the credit was not moved." };
     return { userId: user.id };
   }
   const byEmail = input.users.filter((item) => item.role === "customer" && item.email.trim().toLowerCase() === email);

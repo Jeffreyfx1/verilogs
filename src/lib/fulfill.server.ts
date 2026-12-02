@@ -5,7 +5,21 @@ import { SMM_CLOSED, smmSalesOpen } from "@/lib/purchase-history";
 
 export type Placement =
   | { ok: true; phone: string; ref: string; waiting: boolean; cost: number; delivery?: string; providerRef?: string; expiresAt?: string }
-  | { ok: false; error: string };
+  | { ok: false; error: string; uncertain?: boolean };
+
+/** A dropped response is not a refusal and is not a refund. The same attempt must not be sent again. */
+export function providerCallOutcome(error: unknown) {
+  const name = error instanceof Error ? error.name : "";
+  const message = error instanceof Error ? error.message : "";
+  const uncertain = name === "AbortError" || name === "TimeoutError" || /timeout|aborted|network|fetch failed|econnreset|socket hang up/i.test(`${name} ${message}`);
+  if (uncertain) {
+    return {
+      uncertain: true as const,
+      error: "The number service did not confirm the order. The wallet was not charged. It is held for reconciliation and was not refunded, because nothing was taken.",
+    };
+  }
+  return { uncertain: false as const, error: "The number service could not be reached. The wallet was not charged." };
+}
 
 const FIVE: Record<string, string> = {
   "united kingdom": "england",
@@ -113,9 +127,10 @@ export async function placeOnProvider(input: { product: Product; provider: Provi
     const url = `https://5sim.net/v1/user/buy/activation/${country}/${operator}/${service}`;
     let res: Response;
     try {
-      res = await fetch(url, { headers: { Authorization: "Bearer " + apiKey, Accept: "application/json" } });
-    } catch {
-      return { ok: false, error: "The number API could not be reached. The wallet was not charged." };
+      res = await fetch(url, { headers: { Authorization: "Bearer " + apiKey, Accept: "application/json" }, signal: AbortSignal.timeout(20000) });
+    } catch (err) {
+      const outcome = providerCallOutcome(err);
+      return { ok: false, uncertain: outcome.uncertain, error: outcome.uncertain ? outcome.error : "The number API could not be reached. The wallet was not charged." };
     }
     const { text, json } = await readBody(res);
     const phone = typeof json.phone === "string" ? json.phone : "";
@@ -138,9 +153,11 @@ export async function placeOnProvider(input: { product: Product; provider: Provi
         method: "POST",
         headers: { Auth: apiKey, Accept: "application/json", "Content-Type": "application/json" },
         body: JSON.stringify(body),
+        signal: AbortSignal.timeout(20000),
       });
-    } catch {
-      return { ok: false, error: "The number service could not be reached. The wallet was not charged." };
+    } catch (err) {
+      const outcome = providerCallOutcome(err);
+      return { ok: false, uncertain: outcome.uncertain, error: outcome.uncertain ? outcome.error : "The number service could not be reached. The wallet was not charged." };
     }
     const { text, json } = await readBody(res);
     if (!res.ok || json.errors || /<!doctype|<html/i.test(text)) {

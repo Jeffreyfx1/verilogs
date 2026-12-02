@@ -648,6 +648,7 @@ async function completePurchase(doc: Data, userId: string | null, productId: str
       return { error: null, data: doc, orderId: previous[0]?.order_id || "" };
     }
     if (gate === "busy") return { error: "This purchase is already processing.", data: doc };
+    if (gate === "review") return { error: "This purchase is already in reconciliation. The wallet was not charged again.", data: doc };
   }
   if (user.balance < charge) {
     if (key) await markPurchaseKey(key, "failed");
@@ -664,6 +665,10 @@ async function completePurchase(doc: Data, userId: string | null, productId: str
   if (quoted.category === "vpn" && !apiKey) return { error: "VPN is coming soon.", data: doc };
   const placed = await placeOnProvider({ product: quoted, provider, apiKey, phone: extra.phone || "", amount: providerAmount, detail: extra.detail || "", clientReference: key });
   if (!placed.ok) {
+    if (placed.uncertain) {
+      if (key) await markPurchaseKey(key, "needs_review", { amount: charge, detail: placed.error });
+      return { error: placed.error, data: doc };
+    }
     if (key) await markPurchaseKey(key, "failed");
     return { error: placed.error, data: doc };
   }
@@ -777,6 +782,7 @@ export async function completeAirtimePurchase(doc: Data, userId: string | null, 
     const gate = await beginPurchaseKey({ key, userId: user.id, productId: network.id });
     if (gate === "completed") return { error: null, data: doc };
     if (gate === "busy") return { error: "This purchase is already processing.", data: doc };
+    if (gate === "review") return { error: "This purchase is already in reconciliation. The wallet was not charged again.", data: doc };
   }
   if (user.balance < charge) {
     if (key) await markPurchaseKey(key, "failed");
@@ -876,6 +882,7 @@ export async function buyRentNumber(offerId: string, idempotencyKey = "") {
     return { error: null as string | null, orderId: previous[0]?.order_id || "", state: projectShop(doc, session.userId, session.draft) };
   }
   if (gate === "busy") return { error: "This rental is already processing.", orderId: "", state: null };
+  if (gate === "review") return { error: "This rental is already in reconciliation. The wallet was not charged again.", orderId: "", state: null };
   if (user.balance < charge) {
     await markPurchaseKey(idem, "failed");
     return { error: "Insufficient balance. Top up your balance to make this purchase.", orderId: "", state: null };
@@ -883,9 +890,11 @@ export async function buyRentNumber(offerId: string, idempotencyKey = "") {
   let placed;
   try {
     placed = await fiveSimBuy(fiveSimBuyUrl(offer), key);
-  } catch {
-    await markPurchaseKey(idem, "failed");
-    return { error: "The number service could not be reached. The wallet was not charged.", orderId: "", state: null };
+  } catch (err) {
+    const { providerCallOutcome } = await import("@/lib/fulfill.server");
+    const outcome = providerCallOutcome(err);
+    await markPurchaseKey(idem, outcome.uncertain ? "needs_review" : "failed", outcome.uncertain ? { amount: charge, detail: outcome.error } : undefined);
+    return { error: outcome.error, orderId: "", state: null };
   }
   const { ok, text, json } = placed;
   const phone = typeof json.phone === "string" ? json.phone : "";
@@ -1603,20 +1612,40 @@ export async function creditPaystack(reference: string, expectedUserId?: string 
   return { error: applied.error, bought: applied.bought, orderId: applied.orderId, state: applied.state };
 }
 
-export async function adminReconcileDeposit(reference: string, mode: "check" | "credit" | "manual") {
+export async function adminReconcileDeposit(reference: string, mode: "check" | "credit" | "manual", reason = "") {
   const admin = await adminContext();
   if (!admin) return { error: "Only an admin can do that.", status: "" };
   const clean = String(reference || "").trim();
   if (!clean) return { error: "Enter the Paystack reference.", status: "" };
+  const why = reason.trim().slice(0, 180);
+  if ((mode === "credit" || mode === "manual") && why.length < 8) return { error: "Write why this correction is being made.", status: "" };
   const { verifyPaystack, logDepositAction } = await import("@/lib/paystack-deposit.server");
   const checked = await verifyPaystack(clean);
   if (!checked.ok) {
-    await logDepositAction(admin.userId, clean, checked.state);
+    await logDepositAction(admin.userId, clean, `${mode} ${checked.state} ${why}`.trim());
     return { error: checked.message, status: checked.state };
   }
+  if ((mode === "credit" || mode === "manual") && checked.verified.status !== "success") {
+    await logDepositAction(admin.userId, clean, `${mode} refused ${checked.verified.status} ${why}`);
+    return { error: "Paystack has not confirmed this payment, so the wallet was not changed.", status: checked.verified.status };
+  }
   const applied = await applyVerifiedPaystack(checked.verified, { force: mode === "credit", acceptManual: mode === "manual" });
-  await logDepositAction(admin.userId, clean, `${mode} ${applied.settled.status} ${applied.error || "ok"}`);
+  await logDepositAction(admin.userId, clean, `${mode} ${applied.settled.status} ${why} ${applied.error || "ok"}`.trim());
   return { error: applied.error, status: applied.settled.status };
+}
+
+export async function adminRecheckDeposits() {
+  const admin = await adminContext();
+  if (!admin) return { error: "Only an admin can do that.", checked: 0, credited: 0 };
+  const { listOpenDepositReferences, logDepositAction } = await import("@/lib/paystack-deposit.server");
+  const refs = await listOpenDepositReferences();
+  let credited = 0;
+  for (const reference of refs) {
+    const applied = await creditPaystack(reference);
+    if (!applied.error) credited += 1;
+  }
+  await logDepositAction(admin.userId, "open-deposits", `recheck ${refs.length} credited ${credited}`);
+  return { error: null as string | null, checked: refs.length, credited };
 }
 
 export async function creditFromWebhook(raw: string, signature: string | null) {

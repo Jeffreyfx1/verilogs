@@ -47,6 +47,10 @@ test("the account comes from the stored deposit, then metadata, then one matchin
   assert.deepEqual(resolveDepositAccount({ metadataUserId: "usr_other", customerEmail: "ada@example.com", storedUserId: "usr_ada", users }), { error: "Stored account and Paystack metadata do not match." });
   assert.deepEqual(resolveDepositAccount({ metadataUserId: "usr_ada", customerEmail: "ada@example.com", storedUserId: "", users }), { userId: "usr_ada" });
   assert.deepEqual(resolveDepositAccount({ metadataUserId: "usr_ada", customerEmail: "other@example.com", storedUserId: "", users }), { error: "Paystack email does not match the account on this payment." });
+  assert.deepEqual(resolveDepositAccount({ metadataUserId: "usr_ada", customerEmail: "other@example.com", storedUserId: "usr_ada", users }), {
+    userId: "usr_ada",
+    emailNote: "Paystack email differs from the account. The checkout was started by this account, so the credit was not moved.",
+  });
   assert.deepEqual(resolveDepositAccount({ metadataUserId: "", customerEmail: "ada@example.com", storedUserId: "", users }), { userId: "usr_ada" });
   assert.equal("error" in resolveDepositAccount({ metadataUserId: "", customerEmail: "missing@example.com", storedUserId: "", users }), true);
 });

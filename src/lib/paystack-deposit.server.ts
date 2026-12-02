@@ -38,6 +38,14 @@ export type DepositView = {
   productId: string;
   paidAt: string;
   updatedAt: string;
+  webhookStatus: string;
+  webhookAt: string;
+  purchaseStatus: string;
+  orderId: string;
+  balance: number;
+  ledgerTotal: number;
+  ledgerAgrees: boolean;
+  lastAudit: string;
 };
 
 type DepositRow = {
@@ -221,6 +229,8 @@ export async function settlePaystackDeposit(input: { verified: VerifiedPaystack;
     });
     return { ...empty, error: resolved.error };
   }
+  const emailNote = resolved.emailNote || "";
+  const noted = (detail: string) => (emailNote ? `${detail} ${emailNote}` : detail);
   const requested = Number(existing?.credit) > 0 ? Number(existing?.credit) : verified.metadataCredit;
   const priced = walletCreditFromCharge(verified.charged, requested);
   if ("error" in priced) {
@@ -253,7 +263,7 @@ export async function settlePaystackDeposit(input: { verified: VerifiedPaystack;
     paystackAmount: verified.charged,
     ledgerRef: "",
     manualRef: "",
-    detail: "Paystack confirmed the payment. Wallet credit is in progress.",
+    detail: noted("Paystack confirmed the payment. Wallet credit is in progress."),
     paidAt: verified.paidAt,
   });
   const ledger = await sql.query<{ ref: string; amount: number; kind: string; created_at: string | Date }>(
@@ -333,7 +343,7 @@ export async function settlePaystackDeposit(input: { verified: VerifiedPaystack;
   await saveDeposit({
     reference, userId: resolved.userId, credit: amount, charge: verified.charged, productId,
     status: "credited", paystackStatus: "success", paystackAmount: verified.charged,
-    ledgerRef: `paystack:${reference}`, manualRef: "", detail: "Paystack confirmed the payment and the wallet was credited.", paidAt: verified.paidAt,
+    ledgerRef: `paystack:${reference}`, manualRef: "", detail: noted("Paystack confirmed the payment and the wallet was credited."), paidAt: verified.paidAt,
   });
   return { status: "credited" as DepositStatus, userId: resolved.userId, amount, applied: true, manualRef: "", productId, balance: moved.balance, error: "" };
 }
@@ -381,28 +391,64 @@ export async function verifyPaystack(reference: string): Promise<{ ok: true; ver
   return { ok: true, verified };
 }
 
+export async function listOpenDepositReferences() {
+  const sql = await getSql();
+  const rows = await sql.query<{ reference: string }>(
+    "select reference from shop_deposits where status in ('awaiting', 'pending_credit') order by updated_at asc limit 20",
+  );
+  return rows.map((row) => row.reference);
+}
+
 export async function listDeposits() {
   const sql = await getSql();
-  const [rows, accounts] = await Promise.all([
+  const [rows, accounts, hooks, purchases, balances, ledgerSums, audits] = await Promise.all([
     sql.query<DepositRow>("select * from shop_deposits order by updated_at desc limit 80"),
     readAccounts(),
+    sql.query<{ event_key: string; status: string; created_at: string }>(
+      "select event_key, status, created_at from shop_webhook_events where provider = 'paystack' order by created_at desc limit 200",
+    ),
+    sql.query<{ key: string; status: string; order_id: string }>(
+      "select key, status, order_id from shop_idempotency where key like 'paystack:%' order by created_at desc limit 200",
+    ),
+    sql.query<{ user_id: string; balance: number }>("select user_id, balance from shop_balances"),
+    sql.query<{ user_id: string; total: number }>("select user_id, coalesce(sum(amount), 0)::int as total from shop_ledger group by user_id"),
+    sql.query<{ admin_id: string; target: string; created_at: string }>(
+      "select admin_id, target, created_at from shop_admin_log where action = 'paystack.reconcile' order by created_at desc limit 200",
+    ),
   ]);
-  return rows.map((row): DepositView => ({
-    reference: row.reference,
-    userId: row.user_id,
-    email: accounts.find((item) => item.id === row.user_id)?.email || "",
-    credit: Number(row.credit) || 0,
-    charge: Number(row.charge) || 0,
-    status: (row.status in { awaiting: 1, pending_credit: 1, credited: 1, failed: 1, needs_reconciliation: 1 } ? row.status : "needs_reconciliation") as DepositStatus,
-    paystackStatus: row.paystack_status || "",
-    paystackAmount: Number(row.paystack_amount) || 0,
-    ledgerRef: row.ledger_ref || "",
-    manualRef: row.manual_ref || "",
-    detail: row.detail || "",
-    productId: row.product_id || "",
-    paidAt: stamp(row.paid_at),
-    updatedAt: stamp(row.updated_at),
-  }));
+  const balanceOf = new Map(balances.map((row) => [row.user_id, Number(row.balance) || 0]));
+  const ledgerOf = new Map(ledgerSums.map((row) => [row.user_id, Number(row.total) || 0]));
+  return rows.map((row): DepositView => {
+    const hook = hooks.find((item) => item.event_key === row.reference);
+    const purchase = purchases.find((item) => item.key === `paystack:${row.reference}`);
+    const audit = audits.find((item) => item.target === row.reference || item.target.startsWith(`${row.reference} `));
+    const balance = balanceOf.get(row.user_id) || 0;
+    const ledgerTotal = ledgerOf.get(row.user_id) || 0;
+    return {
+      reference: row.reference,
+      userId: row.user_id,
+      email: accounts.find((item) => item.id === row.user_id)?.email || "",
+      credit: Number(row.credit) || 0,
+      charge: Number(row.charge) || 0,
+      status: (row.status in { awaiting: 1, pending_credit: 1, credited: 1, failed: 1, needs_reconciliation: 1 } ? row.status : "needs_reconciliation") as DepositStatus,
+      paystackStatus: row.paystack_status || "",
+      paystackAmount: Number(row.paystack_amount) || 0,
+      ledgerRef: row.ledger_ref || "",
+      manualRef: row.manual_ref || "",
+      detail: row.detail || "",
+      productId: row.product_id || "",
+      paidAt: stamp(row.paid_at),
+      updatedAt: stamp(row.updated_at),
+      webhookStatus: hook?.status || "",
+      webhookAt: stamp(hook?.created_at),
+      purchaseStatus: purchase?.status || "",
+      orderId: purchase?.order_id || "",
+      balance,
+      ledgerTotal,
+      ledgerAgrees: balance === ledgerTotal,
+      lastAudit: audit ? `${audit.admin_id} · ${stamp(audit.created_at)} · ${audit.target}` : "",
+    };
+  });
 }
 
 export async function customerCounts(now = new Date()) {

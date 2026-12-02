@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { getSql } from "@/lib/db";
-import { customerCounts, logDepositAction, recordDepositIntent, settlePaystackDeposit, type VerifiedPaystack } from "@/lib/paystack-deposit.server";
+import { customerCounts, listDeposits, logDepositAction, recordDepositIntent, settlePaystackDeposit, type VerifiedPaystack } from "@/lib/paystack-deposit.server";
 import { creditBalance } from "@/lib/shop-wallet.server";
 
 function verified(patch: Partial<VerifiedPaystack> & Pick<VerifiedPaystack, "reference" | "metadataUserId" | "email">): VerifiedPaystack {
@@ -124,4 +124,82 @@ test("customer statistics come from stored accounts and reconciliation writes an
   const log = await sql.query<{ action: string; target: string }>("select action, target from shop_admin_log where action = 'paystack.reconcile' and target like 'vl_hist4000%'");
   assert.equal(log.length > 0, true);
   assert.equal(log[0]?.action, "paystack.reconcile");
+});
+
+test("two separate ₦2,000 deposits credit once each when the first webhook is late", async () => {
+  await seedUsers([{ id: "usr_destiny", email: "cliprush@example.com", role: "customer", createdAt: "2026-11-01T00:00:00.000Z" }]);
+  await recordDepositIntent({ reference: "vl_dest_first", userId: "usr_destiny", credit: 2000, charge: 2000, productId: "" });
+  await recordDepositIntent({ reference: "vl_dest_second", userId: "usr_destiny", credit: 2000, charge: 2000, productId: "" });
+  const second = await settlePaystackDeposit({
+    verified: verified({ reference: "vl_dest_second", metadataUserId: "usr_destiny", email: "cliprush@example.com", charged: 2000, metadataCredit: 2000, paidAt: "2026-12-02T07:38:00.000Z" }),
+  });
+  assert.equal(second.applied, true);
+  assert.equal(second.balance, 2000);
+  const first = await settlePaystackDeposit({
+    verified: verified({ reference: "vl_dest_first", metadataUserId: "usr_destiny", email: "cliprush@example.com", charged: 2000, metadataCredit: 2000, paidAt: "2026-12-02T01:20:00.000Z" }),
+  });
+  assert.equal(first.applied, true);
+  assert.equal(first.balance, 4000);
+  const replay = await settlePaystackDeposit({
+    verified: verified({ reference: "vl_dest_second", metadataUserId: "usr_destiny", email: "cliprush@example.com", charged: 2000, metadataCredit: 2000, paidAt: "2026-12-02T07:38:00.000Z" }),
+  });
+  assert.equal(replay.applied, false);
+  assert.equal(replay.balance, 4000);
+  const failed = await settlePaystackDeposit({
+    verified: verified({ reference: "vl_dest_failed", metadataUserId: "usr_destiny", email: "cliprush@example.com", status: "failed", charged: 2000, metadataCredit: 2000 }),
+  });
+  assert.equal(failed.status, "failed");
+  assert.equal(failed.applied, false);
+  const pending = await settlePaystackDeposit({
+    verified: verified({ reference: "vl_dest_pending", metadataUserId: "usr_destiny", email: "cliprush@example.com", status: "pending", charged: 2000, metadataCredit: 2000 }),
+  });
+  assert.equal(pending.status, "awaiting");
+  assert.equal(pending.applied, false);
+  const sql = await getSql();
+  const ledger = await sql.query<{ ref: string; amount: number }>("select ref, amount from shop_ledger where user_id = 'usr_destiny' order by ref");
+  assert.deepEqual(ledger.map((row) => row.ref), ["paystack:vl_dest_first", "paystack:vl_dest_second"]);
+  const balance = await sql.query<{ balance: number }>("select balance from shop_balances where user_id = 'usr_destiny'");
+  const sum = ledger.reduce((total, row) => total + Number(row.amount), 0);
+  assert.equal(Number(balance[0]?.balance), 4000);
+  assert.equal(Number(balance[0]?.balance), sum);
+  const desk = await listDeposits();
+  const shown = desk.find((item) => item.reference === "vl_dest_second");
+  assert.equal(shown?.email, "cliprush@example.com");
+  assert.equal(shown?.paystackStatus, "success");
+  assert.equal(shown?.status, "credited");
+  assert.equal(shown?.ledgerAgrees, true);
+  assert.equal(shown?.purchaseStatus, "");
+});
+
+test("a verified payment held for review can be credited once by force, and a checkout email mismatch stays on the stored account", async () => {
+  await seedUsers([{ id: "usr_hold", email: "hold@example.com", role: "customer", createdAt: "2026-11-01T00:00:00.000Z" }]);
+  await recordDepositIntent({ reference: "vl_hold_2000", userId: "usr_hold", credit: 2000, charge: 2000, productId: "" });
+  const held = await settlePaystackDeposit({
+    verified: verified({ reference: "vl_hold_2000", metadataUserId: "usr_hold", email: "hold@example.com", charged: 2000, metadataCredit: 2000, paidAt: "" }),
+  });
+  assert.equal(held.status, "needs_reconciliation");
+  assert.equal(held.applied, false);
+  const forced = await settlePaystackDeposit({
+    verified: verified({ reference: "vl_hold_2000", metadataUserId: "usr_hold", email: "hold@example.com", charged: 2000, metadataCredit: 2000, paidAt: "" }),
+    force: true,
+  });
+  assert.equal(forced.applied, true);
+  assert.equal(forced.balance, 2000);
+  const again = await settlePaystackDeposit({
+    verified: verified({ reference: "vl_hold_2000", metadataUserId: "usr_hold", email: "hold@example.com", charged: 2000, metadataCredit: 2000, paidAt: "2026-12-02T07:38:00.000Z" }),
+    force: true,
+  });
+  assert.equal(again.applied, false);
+  assert.equal(again.balance, 2000);
+  await recordDepositIntent({ reference: "vl_hold_email", userId: "usr_hold", credit: 2000, charge: 2000, productId: "" });
+  const mismatched = await settlePaystackDeposit({
+    verified: verified({ reference: "vl_hold_email", metadataUserId: "usr_hold", email: "other@bank.test", charged: 2000, metadataCredit: 2000 }),
+  });
+  assert.equal(mismatched.applied, true);
+  assert.equal(mismatched.userId, "usr_hold");
+  assert.equal(mismatched.balance, 4000);
+  const sql = await getSql();
+  const ledger = await sql.query<{ amount: number }>("select amount from shop_ledger where user_id = 'usr_hold'");
+  const balance = await sql.query<{ balance: number }>("select balance from shop_balances where user_id = 'usr_hold'");
+  assert.equal(Number(balance[0]?.balance), ledger.reduce((total, row) => total + Number(row.amount), 0));
 });

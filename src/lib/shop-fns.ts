@@ -187,14 +187,20 @@ export const depositDesk = createServerFn({ method: "GET" }).handler(async () =>
 });
 
 export const reconcileDeposit = createServerFn({ method: "POST" })
-  .validator((input: { reference?: string; mode?: string }) => ({
+  .validator((input: { reference?: string; mode?: string; reason?: string }) => ({
     reference: String(input?.reference || "").trim().slice(0, 80),
     mode: input?.mode === "credit" || input?.mode === "manual" ? input.mode : "check" as "check" | "credit" | "manual",
+    reason: String(input?.reason || "").trim().slice(0, 180),
   }))
   .handler(async ({ data }) => {
     const { adminReconcileDeposit } = await core();
-    return adminReconcileDeposit(data.reference, data.mode);
+    return adminReconcileDeposit(data.reference, data.mode, data.reason);
   });
+
+export const recheckDeposits = createServerFn({ method: "POST" }).handler(async () => {
+  const { adminRecheckDeposits } = await core();
+  return adminRecheckDeposits();
+});
 
 export const clearNumberCatalog = createServerFn({ method: "POST" }).handler(async () => {
   const { clearNumberCatalog } = await core();

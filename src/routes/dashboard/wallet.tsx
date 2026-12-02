@@ -57,8 +57,10 @@ function WalletPage() {
           } else toast.success("Paid. The number is in Active numbers.");
         } else {
           if ("error" in res && res.error) toast.error(res.error);
-          else toast.success("Paystack confirmed the top up");
-          trackWalletDeposit(reference);
+          else {
+            toast.success("Paystack confirmed the top up");
+            trackWalletDeposit(reference);
+          }
         }
         window.history.replaceState({}, "", id ? `/dashboard/wallet?product=${encodeURIComponent(id)}` : "/dashboard/wallet");
       })

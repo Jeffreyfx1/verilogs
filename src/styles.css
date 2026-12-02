@@ -212,8 +212,7 @@
   .tier-photo,
   .promo-enter { animation: none; }
   .service-card,
-  .uk-card,
-  .promo-dot { transition: none; }
+  .uk-card { transition: none; }
 }
 
 .promo-wrapper { position: relative; width: 100%; }
@@ -249,27 +248,6 @@
 }
 .promo-prev { left: 5px; }
 .promo-next { right: 5px; }
-.promo-dots {
-  position: absolute;
-  z-index: 20;
-  bottom: 8px;
-  left: 50%;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  transform: translateX(-50%);
-}
-.promo-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 20px;
-  background: #ffffff66;
-}
-.promo-dot.active {
-  width: 23px;
-  background: #286d86;
-  box-shadow: none;
-}
 
 .hero-wash {
   background:
