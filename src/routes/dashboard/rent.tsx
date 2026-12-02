@@ -1,12 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
-import { buyRentNumber, cancelRentNumber, finishRentNumber, listRentCountries, listRentOperators, listRentServices } from "@/lib/shop-fns";
-import { naira, when } from "@/lib/money";
+import { buyRentNumber, listRentCountries, listRentOperators, listRentServices } from "@/lib/shop-fns";
+import { naira } from "@/lib/money";
 import { flagEmoji, rentSearchHit } from "@/lib/rent";
 import { useStore, useUser } from "@/lib/store";
 import { trackCheckout, useCatalogueSearch, useViewContent } from "@/lib/tiktok-client";
 import { inputClass } from "@/components/ui";
+import { NumberOrders } from "@/components/number-orders";
 import { OperatorCard, operatorLabel } from "@/components/operator-card";
 import { rankOperators } from "@/lib/fivesim-rates";
 import { useServiceHold } from "@/components/service-nav";
@@ -27,10 +28,6 @@ function RentPage() {
   const adopt = useStore((s) => s.adopt);
   const allOrders = useStore((s) => s.orders);
   const session = useStore((s) => s.sessionUserId);
-  const orders = useMemo(
-    () => allOrders.filter((order) => order.userId === session && order.server === "Rent number"),
-    [allOrders, session],
-  );
   const nav = useNavigate();
   const [countries, setCountries] = useState<Country[]>([]);
   const [country, setCountry] = useState("");
@@ -46,7 +43,6 @@ function RentPage() {
   const [buying, setBuying] = useState("");
   const [operators, setOperators] = useState<RentOperator[]>([]);
   const [loadingOps, setLoadingOps] = useState(false);
-  const [acting, setActing] = useState("");
   const keys = useRef(new Map<string, string>());
   const shownCountries = countries.filter((row) => rentSearchHit(row.name, countryOpen ? countryQ : ""));
   const shownServices = services.filter((row) => rentSearchHit(row.service, serviceOpen ? serviceQ : ""));
@@ -128,22 +124,6 @@ function RentPage() {
     }
   };
 
-  const act = async (orderId: string, action: "cancel" | "finish") => {
-    setActing(orderId + action);
-    try {
-      const res = action === "cancel" ? await cancelRentNumber({ data: { orderId } }) : await finishRentNumber({ data: { orderId } });
-      if (res.error || !res.state) toast.error(res.error || "Could not update that rental.");
-      else {
-        adopt(res.state);
-        toast.success(action === "cancel" ? "Rental cancelled and refunded." : "Rental marked finished.");
-      }
-    } catch {
-      toast.error("Could not update that rental.");
-    } finally {
-      setActing("");
-    }
-  };
-
   return (
     <div className="space-y-4">
       <section className="wallet-band overflow-hidden rounded-[1.85rem] bg-gradient-to-r from-cyan-400 via-teal-400 to-blue-600 px-5 py-5 text-white shadow-[0_12px_30px_rgba(8,50,74,0.18)]">
@@ -155,6 +135,8 @@ function RentPage() {
         <h1 className="text-2xl font-extrabold">Rent number</h1>
         <p className="mt-1 text-sm text-muted">Choose a country, then a service.</p>
       </div>
+      <NumberOrders scope="Rent number" orders={allOrders} userId={session || ""} buyAnchor="rent-buy" buyLabel="Rent a number" allowFinish />
+      <div id="rent-buy" className="scroll-mt-4 space-y-4">
       <label className="block text-sm font-bold">Country</label>
       <div className="relative">
         <input
@@ -234,25 +216,7 @@ function RentPage() {
           ) : null}
         </>
       ) : null}
-      <section className="space-y-2">
-        <h2 className="text-lg font-extrabold">Your Rent number orders</h2>
-        {orders.map((order) => (
-          <article key={order.id} className="rounded-2xl border border-line bg-card p-3 text-sm">
-            <p className="font-extrabold">{order.title}</p>
-            <p className="text-xs text-muted">{naira(order.amount)} · {order.status} · {order.phone || "no number yet"} · {when(order.createdAt)}</p>
-            <div className="mt-2 flex flex-wrap gap-2">
-              <Link to="/purchase-result/$orderId" params={{ orderId: order.id }} className="rounded-xl border border-line px-3 py-1.5 text-xs font-extrabold">Open delivery</Link>
-              {order.status === "waiting" ? (
-                <>
-                  <button type="button" className="rounded-xl border border-line px-3 py-1.5 text-xs font-extrabold" disabled={!!acting} onClick={() => void act(order.id, "cancel")}>Cancel</button>
-                  <button type="button" className="rounded-xl border border-line px-3 py-1.5 text-xs font-extrabold" disabled={!!acting} onClick={() => void act(order.id, "finish")}>Finish</button>
-                </>
-              ) : null}
-            </div>
-          </article>
-        ))}
-        {!orders.length ? <p className="text-sm text-muted">No Rent number orders on this account.</p> : null}
-      </section>
+      </div>
     </div>
   );
 }

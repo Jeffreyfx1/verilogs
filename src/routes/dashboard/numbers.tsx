@@ -3,10 +3,12 @@ import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { useServiceHold } from "@/components/service-nav";
 import { OperatorCard, operatorLabel } from "@/components/operator-card";
+import { NumberOrders } from "@/components/number-orders";
 import { BtnSpinner, inputClass } from "@/components/ui";
 import { rankOperators } from "@/lib/fivesim-rates";
 import type { Product } from "@/lib/catalog";
 import { naira } from "@/lib/money";
+import { scopeFromServerLabel } from "@/lib/number-orders";
 import { browseNumbers } from "@/lib/shop-fns";
 import { restoreSlot, type NumberSlot } from "@/lib/number-slots";
 import { withTimeout } from "@/lib/with-timeout";
@@ -53,7 +55,6 @@ function NumbersPage() {
   const liveServers = servers.filter((s) => s.enabled);
   const allOrders = useStore((s) => s.orders);
   const session = useStore((s) => s.sessionUserId);
-  const orders = useMemo(() => allOrders.filter((o) => o.userId === session && o.server !== "Rent number" && (o.category === "numbers" || o.category === "rent" || o.category === "number" || o.category === "usa") && (o.status === "waiting" || o.status === "received") && !/^(expired|timeout|cancelled|canceled|completed|finished|banned|refund_check)$/i.test(o.providerStatus || "")), [allOrders, session]);
   const bought = useMemo(() => allOrders.filter((o) => o.userId === session && o.server !== "Rent number" && (o.category === "numbers" || o.category === "rent" || o.category === "number" || o.category === "usa")).length, [allOrders, session]);
   const buy = useStore((s) => s.buy);
   const tick = useStore((s) => s.tickWaiting);
@@ -292,6 +293,7 @@ function NumbersPage() {
 
   const shownCountries = countries.filter((c) => countryHit(c.country, countryQ));
   const title = usa ? "USA Services" : kind === "rent" ? "Rent a number" : "Buy a number";
+  const orderScope = scopeFromServerLabel(usa ? "USA" : active?.label || "");
 
   return (
     <div className="space-y-4">
@@ -319,7 +321,17 @@ function NumbersPage() {
       </div>
       {usa ? <p className="text-sm text-muted">Browse available USA services.</p> : kind === "rent" ? null : <p className="text-xs font-extrabold text-muted">England is listed as the United Kingdom.</p>}
 
-      <section className="rounded-[1.4rem] border border-line bg-card p-4">
+      {orderScope ? (
+        <NumberOrders
+          key={orderScope}
+          scope={orderScope}
+          orders={allOrders}
+          userId={session || ""}
+          buyAnchor="buy-number"
+        />
+      ) : null}
+
+      <section id="buy-number" className="scroll-mt-4 rounded-[1.4rem] border border-line bg-card p-4">
         <h1 className="text-xl font-extrabold">{title} {usa ? null : <span className="text-sm text-primary">[{active?.label || "Server"}]</span>}</h1>
         {usa || !countriesReady ? null : !countries.length ? <p className="mt-3 text-sm text-muted">No products available yet. Please check back later.</p> : null}
         {usa ? null : (
@@ -434,40 +446,6 @@ function NumbersPage() {
           </div>
         ) : null}
       </section>
-
-      <section className="rounded-[1.4rem] bg-[#E5F2F8] p-4">
-        <h2 className="text-lg font-extrabold">Active numbers</h2>
-        <p className="mt-1 text-xs text-muted">Numbers still waiting. Open one for the SMS, timer and cancellation.</p>
-        <div className="mt-3 space-y-2">
-          {orders.map((o) => (
-            <Link key={o.id} to="/purchase-result/$orderId" params={{ orderId: o.id }} className="block rounded-xl bg-card p-3 text-sm">
-              <div className="flex items-center justify-between gap-2">
-                <p className="font-extrabold">{o.phone || o.title}</p>
-                <span className="rounded-full bg-amber-50 px-2 py-1 text-[11px] font-extrabold text-amber-800">{o.providerStatus || o.status}</span>
-              </div>
-              <p className="mt-1 text-xs text-muted">{[o.country, o.service || o.title, o.server].filter(Boolean).join(" · ")}</p>
-              <Remain expiresAt={o.expiresAt} />
-            </Link>
-          ))}
-          {!orders.length ? <p className="py-4 text-sm text-muted">No active numbers.</p> : null}
-        </div>
-      </section>
     </div>
   );
-}
-
-function Remain({ expiresAt }: { expiresAt?: string }) {
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => {
-    if (!expiresAt) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [expiresAt]);
-  if (!expiresAt) return null;
-  const end = Date.parse(expiresAt);
-  if (!Number.isFinite(end)) return null;
-  const left = Math.max(0, Math.floor((end - now) / 1000));
-  const minutes = Math.floor(left / 60);
-  const seconds = left % 60;
-  return <p className="mt-1 text-xs font-extrabold text-primary">{left ? `${minutes}:${String(seconds).padStart(2, "0")} left` : "Timer ended. Status is being checked."}</p>;
 }
