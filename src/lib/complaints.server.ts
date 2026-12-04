@@ -1,10 +1,12 @@
 import { getSql } from "@/lib/db";
 import { imageKind, mimeFor } from "@/lib/site-images";
+import { clampVoiceDuration, decodeComplaintAudio, decodeComplaintImage, isServedComplaintMime, type DecodedMedia } from "@/lib/complaint-media";
 import { uid } from "@/lib/money";
 import {
   COMPLAINT_CATEGORIES,
   isComplaintStatus,
   customerStatusLabel,
+  type ComplaintAttachment,
   type ComplaintDetail,
   type ComplaintEvent,
   type ComplaintMessage,
@@ -99,18 +101,23 @@ function mapRow(row: Record<string, unknown>, adminReply = ""): ComplaintRow {
   };
 }
 
-async function orderSummary(ownerId: string, orderRef: string): Promise<ComplaintOrder | null> {
-  if (!orderRef) return null;
+async function accountContext(ownerId: string, orderRef: string) {
   const { loadLight } = await import("@/lib/shop-core.server");
   const doc = await loadLight();
+  const user = doc.users.find((item) => item.id === ownerId);
+  const phone = cleanLine(user?.phone || "", 32);
+  if (!orderRef) return { phone, order: null as ComplaintOrder | null };
   const order = doc.orders.find((item) => item.id === orderRef && item.userId === ownerId);
-  if (!order) return null;
+  if (!order) return { phone, order: null };
   return {
-    id: order.id,
-    title: cleanLine(order.title || "Order", 140),
-    status: cleanLine(order.status || "", 40),
-    amount: Math.round(Number(order.amount) || 0),
-    createdAt: String(order.createdAt || ""),
+    phone,
+    order: {
+      id: order.id,
+      title: cleanLine(order.title || "Order", 140),
+      status: cleanLine(order.status || "", 40),
+      amount: Math.round(Number(order.amount) || 0),
+      createdAt: String(order.createdAt || ""),
+    },
   };
 }
 
@@ -143,6 +150,118 @@ function customerHref(id: string) {
 
 function adminHref(id: string) {
   return `/admin/complaints/${id}`;
+}
+
+type ReplyExtra = { image?: string; audio?: string; durationMs?: number; clientKey?: string };
+type StoredMedia = DecodedMedia & { kind: "image" | "audio"; durationMs: number };
+
+function parseReplyMedia(extra?: ReplyExtra): { error: string } | { media: StoredMedia | null } {
+  const image = String(extra?.image || "").trim();
+  const audio = String(extra?.audio || "").trim();
+  if (image && audio) return { error: "Send one image or one voice note at a time." };
+  if (image) {
+    const decoded = decodeComplaintImage(image);
+    if ("error" in decoded) return { error: decoded.error };
+    if ("empty" in decoded) return { media: null };
+    return { media: { ...decoded, kind: "image", durationMs: 0 } };
+  }
+  if (audio) {
+    const decoded = decodeComplaintAudio(audio);
+    if ("error" in decoded) return { error: decoded.error };
+    if ("empty" in decoded) return { media: null };
+    return { media: { ...decoded, kind: "audio", durationMs: clampVoiceDuration(extra?.durationMs) } };
+  }
+  return { media: null };
+}
+
+function bytesToBase64(value: unknown) {
+  if (value == null) return "";
+  if (typeof value === "string") {
+    if (value.startsWith("\\x")) return Buffer.from(value.slice(2), "hex").toString("base64");
+    return "";
+  }
+  if (value instanceof Uint8Array) return Buffer.from(value).toString("base64");
+  return "";
+}
+
+async function savePublicMessage(input: {
+  complaintId: string;
+  authorId: string;
+  role: "admin" | "customer";
+  body: string;
+  clientKey: string;
+  media: StoredMedia | null;
+  fromStatus: string;
+  nextStatus: string;
+  eventNote: string;
+  adminUnread: boolean;
+  customerUnread: boolean;
+}) {
+  const sql = await getSql();
+  if (input.clientKey) {
+    const prior = await sql.query<{ id: string }>(
+      "select id from shop_complaint_messages where complaint_id = $1 and author_id = $2 and client_key = $3 limit 1",
+      [input.complaintId, input.authorId, input.clientKey],
+    );
+    if (prior[0]) return { duplicate: true };
+  }
+  const media = input.media;
+  try {
+    await sql.query(
+      `with msg as (
+         insert into shop_complaint_messages
+           (id, complaint_id, author_id, author_role, body, internal, client_key, created_at)
+         values ($1, $2, $3, $4, $5, false, $6, now())
+         returning id
+       ), att as (
+         insert into shop_complaint_attachments
+           (id, complaint_id, message_id, kind, mime, size_bytes, duration_ms, bytes, created_at)
+         select $7, $2, msg.id, $8, $9, $10, $11, $12, now()
+         from msg
+         where $9 <> ''
+         returning id
+       ), evt as (
+         insert into shop_complaint_events
+           (id, complaint_id, from_status, to_status, actor_id, actor_role, note, created_at)
+         select $13, $2, $14, $15, $3, $4, $16, now()
+         from msg
+         where $15 <> $14
+         returning complaint_id
+       )
+       update shop_complaints
+       set status = $15,
+           admin_unread = $17,
+           customer_unread = $18,
+           updated_at = now(),
+           last_reply_at = now()
+       where id = $2`,
+      [
+        uid("cmsg"),
+        input.complaintId,
+        input.authorId,
+        input.role,
+        input.body,
+        input.clientKey,
+        media ? uid("catt") : uid("catt"),
+        media?.kind || "",
+        media?.mime || "",
+        media?.size || 0,
+        media?.durationMs || 0,
+        media?.bytes || Buffer.alloc(0),
+        uid("cevt"),
+        input.fromStatus,
+        input.nextStatus,
+        input.eventNote,
+        input.adminUnread,
+        input.customerUnread,
+      ],
+    );
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (/shop_complaint_messages_client_key|client_key/i.test(message) && input.clientKey) return { duplicate: true };
+    throw err;
+  }
+  return { duplicate: false };
 }
 
 async function findOwned(id: string, userId: string) {
@@ -280,23 +399,48 @@ export async function readComplaint(actor: Actor, rawId: string) {
   }
   const messages = await sql.query<Record<string, unknown>>(
     `select id, author_role, body, internal, created_at
-     from shop_complaint_messages where complaint_id = $1 order by created_at asc`,
+     from shop_complaint_messages where complaint_id = $1 order by created_at asc, id asc`,
+    [id],
+  );
+  const files = await sql.query<Record<string, unknown>>(
+    `select id, message_id, kind, mime, size_bytes, duration_ms
+     from shop_complaint_attachments where complaint_id = $1 order by created_at asc, id asc`,
     [id],
   );
   const events = await sql.query<Record<string, unknown>>(
     `select id, from_status, to_status, actor_role, note, created_at
-     from shop_complaint_events where complaint_id = $1 order by created_at asc`,
+     from shop_complaint_events where complaint_id = $1 order by created_at asc, id asc`,
     [id],
   );
+  const byMessage = new Map<string, ComplaintAttachment[]>();
+  for (const file of files) {
+    const messageId = String(file.message_id || "");
+    const kind = file.kind === "audio" ? "audio" : file.kind === "image" ? "image" : "";
+    const mime = String(file.mime || "");
+    if (!messageId || !kind || !isServedComplaintMime(mime)) continue;
+    const list = byMessage.get(messageId) || [];
+    list.push({
+      id: String(file.id || ""),
+      kind,
+      mime,
+      size: Number(file.size_bytes) || 0,
+      durationMs: Number(file.duration_ms) || 0,
+    });
+    byMessage.set(messageId, list);
+  }
   const visible: ComplaintMessage[] = messages
     .filter((item) => admin || !flag(item.internal))
-    .map((item) => ({
-      id: String(item.id || ""),
-      role: item.author_role === "admin" ? "admin" : "customer",
-      body: String(item.body || ""),
-      internal: flag(item.internal),
-      createdAt: iso(item.created_at),
-    }));
+    .map((item) => {
+      const messageId = String(item.id || "");
+      return {
+        id: messageId,
+        role: item.author_role === "admin" ? "admin" : "customer",
+        body: String(item.body || ""),
+        internal: flag(item.internal),
+        createdAt: iso(item.created_at),
+        attachments: flag(item.internal) ? [] : (byMessage.get(messageId) || []),
+      };
+    });
   const history: ComplaintEvent[] = events.map((item) => ({
     id: String(item.id || ""),
     fromStatus: String(item.from_status || ""),
@@ -309,55 +453,45 @@ export async function readComplaint(actor: Actor, rawId: string) {
   const shot = String(row.screenshot || "");
   const complaint = mapRow(row);
   if (!admin) complaint.userEmail = "";
+  const context = await accountContext(owner, complaint.orderRef);
   return {
     error: null as string | null,
     detail: {
       complaint,
       messages: visible,
       events: history,
-      order: await orderSummary(owner, complaint.orderRef),
+      order: context.order,
       screenshot: shot && mime ? `data:${mime};base64,${shot}` : "",
+      phone: admin ? context.phone : "",
     },
   };
 }
 
-export async function replyComplaint(actor: Actor, rawId: string, rawBody: string) {
-  if (actor.role !== "customer") return { error: "Sign in as the customer to reply.", id: "" };
+export async function replyComplaint(actor: Actor, rawId: string, rawBody: string, extra?: ReplyExtra) {
+  if (actor.role !== "customer") return { error: "Sign in as the customer to reply.", id: "", duplicate: false };
   const id = cleanLine(rawId, 48);
   const body = cleanBody(rawBody, 4000);
-  if (body.length < 2) return { error: "Write a reply.", id: "" };
+  const parsed = parseReplyMedia(extra);
+  if ("error" in parsed) return { error: parsed.error, id: "", duplicate: false };
+  if (body.length < 2 && !parsed.media) return { error: "Write a reply or attach a file.", id: "", duplicate: false };
   const row = await findOwned(id, actor.id);
-  if (!row) return { error: "Complaint not found.", id: "" };
+  if (!row) return { error: "Complaint not found.", id: "", duplicate: false };
   const status = String(row.status || "new");
   const next: ComplaintStatus = status === "awaiting_customer" || status === "resolved" ? "under_review" : (isComplaintStatus(status) ? status : "under_review");
-  const sql = await getSql();
-  if (next !== status) {
-    await sql.query(
-      `with msg as (
-         insert into shop_complaint_messages (id, complaint_id, author_id, author_role, body, internal, created_at)
-         values ($1, $2, $3, 'customer', $4, false, now())
-         returning complaint_id
-       ), evt as (
-         insert into shop_complaint_events (id, complaint_id, from_status, to_status, actor_id, actor_role, note, created_at)
-         select $5, complaint_id, $6, $7, $3, 'customer', 'Customer sent a follow-up', now() from msg
-       )
-       update shop_complaints
-       set status = $7, admin_unread = true, updated_at = now(), last_reply_at = now()
-       where id = $2`,
-      [uid("cmsg"), id, actor.id, body, uid("cevt"), status, next],
-    );
-  } else {
-    await sql.query(
-      `with msg as (
-         insert into shop_complaint_messages (id, complaint_id, author_id, author_role, body, internal, created_at)
-         values ($1, $2, $3, 'customer', $4, false, now())
-       )
-       update shop_complaints
-       set admin_unread = true, updated_at = now(), last_reply_at = now()
-       where id = $2`,
-      [uid("cmsg"), id, actor.id, body],
-    );
-  }
+  const saved = await savePublicMessage({
+    complaintId: id,
+    authorId: actor.id,
+    role: "customer",
+    body,
+    clientKey: clientKeyOf(extra?.clientKey),
+    media: parsed.media,
+    fromStatus: status,
+    nextStatus: next,
+    eventNote: "Customer sent a follow-up",
+    adminUnread: true,
+    customerUnread: false,
+  });
+  if (saved.duplicate) return { error: null, id, duplicate: true };
   const reference = String(row.reference || "");
   const admins = await adminNoteTargets();
   await notify(admins.map((userId) => ({
@@ -366,7 +500,7 @@ export async function replyComplaint(actor: Actor, rawId: string, rawBody: strin
     body: reference || "Open the complaint",
     href: adminHref(id),
   })));
-  return { error: null as string | null, id };
+  return { error: null as string | null, id, duplicate: false };
 }
 
 function emptyStats(): ComplaintStats {
@@ -379,6 +513,7 @@ export async function adminComplaintDesk(actor: Actor, input: {
   category?: string;
   sort?: string;
   page?: number;
+  unread?: boolean;
 }) {
   if (actor.role !== "admin") {
     return { error: "Only an admin can do that.", rows: [] as ComplaintRow[], total: 0, page: 1, pages: 1, stats: emptyStats() };
@@ -404,14 +539,15 @@ export async function adminComplaintDesk(actor: Actor, input: {
     params.push(category);
     where.push(`category = $${params.length}`);
   }
+  if (input.unread) where.push("admin_unread = true");
   const filter = where.length ? `where ${where.join(" and ")}` : "";
   const sql = await getSql();
   const statsRows = await sql.query<Record<string, unknown>>(
     `select count(*)::int as total,
             count(*) filter (where status = 'new')::int as fresh,
             count(*) filter (where admin_unread)::int as unread,
-            count(*) filter (where status in ('new', 'under_review'))::int as pending,
-            count(*) filter (where admin_unread and status <> 'resolved')::int as awaiting,
+            count(*) filter (where status = 'under_review')::int as pending,
+            count(*) filter (where status = 'awaiting_customer')::int as awaiting,
             count(*) filter (where status = 'resolved')::int as resolved
      from shop_complaints`,
   );
@@ -444,44 +580,33 @@ export async function adminComplaintDesk(actor: Actor, input: {
   return { error: null as string | null, rows: rows.map((row) => mapRow(row)), total, page: safePage, pages, stats };
 }
 
-export async function replyAdminComplaint(actor: Actor, rawId: string, rawBody: string, rawStatus: string) {
-  if (actor.role !== "admin") return { error: "Only an admin can reply.", id: "" };
+export async function replyAdminComplaint(actor: Actor, rawId: string, rawBody: string, rawStatus: string, extra?: ReplyExtra) {
+  if (actor.role !== "admin") return { error: "Only an admin can reply.", id: "", duplicate: false };
   const id = cleanLine(rawId, 48);
   const body = cleanBody(rawBody, 4000);
+  const parsed = parseReplyMedia(extra);
+  if ("error" in parsed) return { error: parsed.error, id: "", duplicate: false };
+  if (body.length < 2 && !parsed.media) return { error: "Write a reply or attach a file.", id: "", duplicate: false };
   const next: ComplaintStatus = rawStatus === "resolved" ? "resolved" : "awaiting_customer";
-  if (body.length < 2) return { error: "Write a reply.", id: "" };
   const sql = await getSql();
   const rows = await sql.query<Record<string, unknown>>("select * from shop_complaints where id = $1", [id]);
   const row = rows[0];
-  if (!row) return { error: "Complaint not found.", id: "" };
+  if (!row) return { error: "Complaint not found.", id: "", duplicate: false };
   const status = String(row.status || "new");
-  if (next !== status) {
-    await sql.query(
-      `with msg as (
-         insert into shop_complaint_messages (id, complaint_id, author_id, author_role, body, internal, created_at)
-         values ($1, $2, $3, 'admin', $4, false, now())
-         returning complaint_id
-       ), evt as (
-         insert into shop_complaint_events (id, complaint_id, from_status, to_status, actor_id, actor_role, note, created_at)
-         select $5, complaint_id, $6, $7, $3, 'admin', 'Reply sent', now() from msg
-       )
-       update shop_complaints
-       set status = $7, admin_unread = false, customer_unread = true, updated_at = now(), last_reply_at = now()
-       where id = $2`,
-      [uid("cmsg"), id, actor.id, body, uid("cevt"), status, next],
-    );
-  } else {
-    await sql.query(
-      `with msg as (
-         insert into shop_complaint_messages (id, complaint_id, author_id, author_role, body, internal, created_at)
-         values ($1, $2, $3, 'admin', $4, false, now())
-       )
-       update shop_complaints
-       set admin_unread = false, customer_unread = true, updated_at = now(), last_reply_at = now()
-       where id = $2`,
-      [uid("cmsg"), id, actor.id, body],
-    );
-  }
+  const saved = await savePublicMessage({
+    complaintId: id,
+    authorId: actor.id,
+    role: "admin",
+    body,
+    clientKey: clientKeyOf(extra?.clientKey),
+    media: parsed.media,
+    fromStatus: status,
+    nextStatus: next,
+    eventNote: "Reply sent",
+    adminUnread: false,
+    customerUnread: true,
+  });
+  if (saved.duplicate) return { error: null, id, duplicate: true };
   const reference = String(row.reference || "");
   const subject = String(row.subject || "");
   await notify([{
@@ -490,7 +615,7 @@ export async function replyAdminComplaint(actor: Actor, rawId: string, rawBody: 
     body: `${reference} · ${subject}`,
     href: customerHref(id),
   }]);
-  return { error: null as string | null, id };
+  return { error: null as string | null, id, duplicate: false };
 }
 
 export async function noteAdminComplaint(actor: Actor, rawId: string, rawBody: string) {
@@ -580,22 +705,48 @@ export async function readComplaintForSession(id: string) {
   return readComplaint(actor, id);
 }
 
-export async function replyComplaintForSession(id: string, body: string) {
-  const actor = await sessionActor();
-  if (!actor) return { error: "Sign in first.", id: "" };
-  return replyComplaint(actor, id, body);
+export async function readComplaintFile(actor: Actor, rawId: string) {
+  const id = cleanLine(rawId, 48);
+  if (!id || !actor.id) return { error: "File not found.", dataUrl: "" };
+  const sql = await getSql();
+  const rows = await sql.query<Record<string, unknown>>(
+    `select a.mime, a.bytes, c.user_id
+     from shop_complaint_attachments a
+     join shop_complaints c on c.id = a.complaint_id
+     where a.id = $1`,
+    [id],
+  );
+  const row = rows[0];
+  if (!row) return { error: "File not found.", dataUrl: "" };
+  if (actor.role !== "admin" && String(row.user_id || "") !== actor.id) return { error: "File not found.", dataUrl: "" };
+  const mime = String(row.mime || "");
+  const b64 = bytesToBase64(row.bytes);
+  if (!isServedComplaintMime(mime) || !b64) return { error: "File not found.", dataUrl: "" };
+  return { error: null as string | null, dataUrl: `data:${mime};base64,${b64}` };
 }
 
-export async function adminComplaintDeskForSession(input: { q?: string; status?: string; category?: string; sort?: string; page?: number }) {
+export async function readComplaintFileForSession(id: string) {
+  const actor = await sessionActor();
+  if (!actor) return { error: "Sign in first.", dataUrl: "" };
+  return readComplaintFile(actor, id);
+}
+
+export async function replyComplaintForSession(id: string, body: string, extra?: ReplyExtra) {
+  const actor = await sessionActor();
+  if (!actor) return { error: "Sign in first.", id: "", duplicate: false };
+  return replyComplaint(actor, id, body, extra);
+}
+
+export async function adminComplaintDeskForSession(input: { q?: string; status?: string; category?: string; sort?: string; page?: number; unread?: boolean }) {
   const actor = await sessionActor();
   if (!actor) return { error: "Sign in first.", rows: [] as ComplaintRow[], total: 0, page: 1, pages: 1, stats: emptyStats() };
   return adminComplaintDesk(actor, input);
 }
 
-export async function replyAdminComplaintForSession(id: string, body: string, status: string) {
+export async function replyAdminComplaintForSession(id: string, body: string, status: string, extra?: ReplyExtra) {
   const actor = await sessionActor();
-  if (!actor) return { error: "Sign in first.", id: "" };
-  return replyAdminComplaint(actor, id, body, status);
+  if (!actor) return { error: "Sign in first.", id: "", duplicate: false };
+  return replyAdminComplaint(actor, id, body, status, extra);
 }
 
 export async function noteAdminComplaintForSession(id: string, body: string) {

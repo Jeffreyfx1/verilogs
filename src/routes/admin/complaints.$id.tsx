@@ -1,23 +1,26 @@
 import { useEffect, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { toast } from "sonner";
+import { ComplaintComposer } from "@/components/complaint-composer";
 import { ComplaintThread, StatusHistory, StatusPill } from "@/components/complaint-view";
 import { Button, Field, inputClass } from "@/components/ui";
-import { COMPLAINT_STATUSES, adminStatusLabel, type ComplaintDetail } from "@/lib/complaints";
+import { complaintListSearch, type ComplaintDetail, type ComplaintStatus } from "@/lib/complaints";
 import { naira, when } from "@/lib/money";
-import { noteAdminComplaint, readComplaint, replyAdminComplaint, setComplaintStatus } from "@/lib/shop-fns";
+import { noteAdminComplaint, readComplaint, setComplaintStatus } from "@/lib/shop-fns";
 import { useStore } from "@/lib/store";
 
-export const Route = createFileRoute("/admin/complaints/$id")({ component: AdminComplaintPage });
+export const Route = createFileRoute("/admin/complaints/$id")({
+  validateSearch: (search: Record<string, unknown>) => complaintListSearch(search),
+  component: AdminComplaintPage,
+});
 
 function AdminComplaintPage() {
   const { id } = Route.useParams();
+  const listSearch = Route.useSearch();
   const boot = useStore((s) => s.boot);
   const [detail, setDetail] = useState<ComplaintDetail | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
-  const [body, setBody] = useState("");
-  const [closeAs, setCloseAs] = useState<"awaiting_customer" | "resolved">("awaiting_customer");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState("");
 
@@ -46,9 +49,14 @@ function AdminComplaintPage() {
 
   const row = detail?.complaint;
   const notes = (detail?.messages || []).filter((item) => item.internal);
+  const actions: { status: ComplaintStatus; label: string }[] = [
+    { status: "under_review", label: row?.status === "resolved" ? "Reopen" : "Awaiting admin" },
+    { status: "awaiting_customer", label: "Awaiting customer" },
+    { status: "resolved", label: "Resolved" },
+  ];
   return (
-    <div className="space-y-4">
-      <Link to="/admin/complaints" className="text-sm font-semibold text-primary">Back to complaints</Link>
+    <div className="space-y-4 pb-4">
+      <Link to="/admin/complaints" search={listSearch} className="text-sm font-semibold text-primary">Back to complaints</Link>
       {loading && !detail ? <p className="text-sm text-muted">Loading complaint…</p> : null}
       {error ? <p className="text-sm text-danger">{error}</p> : null}
       {row && detail ? (
@@ -59,6 +67,7 @@ function AdminComplaintPage() {
                 <p className="text-xs font-extrabold text-muted">{row.reference}</p>
                 <h1 className="text-2xl font-extrabold">{row.subject}</h1>
                 <p className="mt-1 text-sm">{row.userName || "Customer"} · {row.userEmail}</p>
+                <p className="text-sm">{detail.phone ? `Phone ${detail.phone}` : "No phone number on the account"}</p>
                 <p className="text-xs text-muted">Account {row.userId}</p>
                 <p className="mt-1 text-sm text-muted">{row.category} · submitted {when(row.createdAt)}{row.lastReplyAt ? ` · last reply ${when(row.lastReplyAt)}` : ""}</p>
               </div>
@@ -66,20 +75,21 @@ function AdminComplaintPage() {
             </div>
             {row.orderRef ? <p className="mt-3 text-sm">Order reference {row.orderRef}</p> : null}
             {detail.order ? <p className="text-sm text-muted">{detail.order.title} · {detail.order.status} · {naira(detail.order.amount)} · {when(detail.order.createdAt)}</p> : null}
+            <p className="mt-4 whitespace-pre-wrap text-sm">{row.body}</p>
             {detail.screenshot ? <img src={detail.screenshot} alt="Customer screenshot" className="mt-3 max-h-96 rounded-xl border border-line object-contain" /> : null}
             <div className="mt-4 flex flex-wrap gap-2">
-              {COMPLAINT_STATUSES.map((status) => (
+              {actions.map((action) => (
                 <Button
-                  key={status}
+                  key={action.label}
                   tone="soft"
-                  disabled={busy !== "" || row.status === status}
+                  disabled={busy !== "" || row.status === action.status}
                   onClick={() => {
-                    setBusy(status);
-                    void setComplaintStatus({ data: { id, status } })
+                    setBusy(action.status);
+                    void setComplaintStatus({ data: { id, status: action.status } })
                       .then((res) => {
                         if (res.error) toast.error(res.error);
                         else {
-                          toast.success(status === "under_review" && row.status === "resolved" ? "Complaint reopened" : `Marked ${adminStatusLabel(status)}`);
+                          toast.success(action.label === "Reopen" ? "Complaint reopened" : `Marked ${action.label.toLowerCase()}`);
                           boot(true);
                           load(false);
                         }
@@ -88,7 +98,7 @@ function AdminComplaintPage() {
                       .finally(() => setBusy(""));
                   }}
                 >
-                  {status === "under_review" && row.status === "resolved" ? "Reopen" : `Mark ${adminStatusLabel(status)}`}
+                  {action.label}
                 </Button>
               ))}
             </div>
@@ -98,38 +108,9 @@ function AdminComplaintPage() {
             <div className="mt-3">
               <ComplaintThread messages={detail.messages.filter((item) => !item.internal)} viewer="admin" />
             </div>
-            <form
-              className="mt-4 space-y-3"
-              onSubmit={(event) => {
-                event.preventDefault();
-                if (busy) return;
-                setBusy("reply");
-                void replyAdminComplaint({ data: { id, body, status: closeAs } })
-                  .then((res) => {
-                    if (res.error) toast.error(res.error);
-                    else {
-                      toast.success("Reply sent to the customer");
-                      setBody("");
-                      boot(true);
-                      load(false);
-                    }
-                  })
-                  .catch(() => toast.error("Could not send that reply."))
-                  .finally(() => setBusy(""));
-              }}
-            >
-              <Field label="Reply to the customer">
-                <textarea className={inputClass} required rows={4} maxLength={4000} value={body} onChange={(event) => setBody(event.target.value)} />
-              </Field>
-              <label className="block text-sm">
-                <span className="mb-1.5 block font-medium">After sending</span>
-                <select className={inputClass} value={closeAs} onChange={(event) => setCloseAs(event.target.value === "resolved" ? "resolved" : "awaiting_customer")}>
-                  <option value="awaiting_customer">Mark as awaiting customer</option>
-                  <option value="resolved">Mark as resolved</option>
-                </select>
-              </label>
-              <Button type="submit" busy={busy === "reply"}>{busy === "reply" ? "Sending…" : "Send reply"}</Button>
-            </form>
+            <div className="mt-4">
+              <ComplaintComposer complaintId={id} mode="admin" onSent={() => { boot(true); load(false); }} />
+            </div>
           </section>
           <section className="rounded-card border border-dashed border-amber-400 bg-card p-5 shadow-card">
             <h2 className="font-bold">Internal notes</h2>

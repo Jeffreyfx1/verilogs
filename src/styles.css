@@ -663,6 +663,31 @@ html[data-form="phone"] .scroll-pane {
   height: 12rem;
 }
 
+.complaint-composer {
+  position: sticky;
+  bottom: 0;
+  z-index: 20;
+}
+
+@media (max-width: 1023px) {
+  html:not([data-form="tablet"]):not([data-form="desk"]) .complaint-composer {
+    bottom: 5.25rem;
+  }
+}
+
+html[data-form="phone"] .complaint-composer {
+  bottom: 5.25rem;
+}
+
+.complaint-upload {
+  animation: complaint-upload 1s ease-in-out infinite;
+}
+
+@keyframes complaint-upload {
+  from { transform: translateX(-120%); }
+  to { transform: translateX(320%); }
+}
+
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
   * { transition: none !important; animation: none !important; }

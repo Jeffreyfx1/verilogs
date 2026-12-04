@@ -12,16 +12,17 @@ export function isComplaintStatus(value: string): value is ComplaintStatus {
 }
 
 export function customerStatusLabel(status: string) {
-  if (status === "under_review") return "Under Review";
-  if (status === "awaiting_customer") return "Replied";
+  if (status === "new") return "New";
+  if (status === "under_review") return "Awaiting admin";
+  if (status === "awaiting_customer") return "Awaiting you";
   if (status === "resolved") return "Resolved";
   return "Pending";
 }
 
 export function adminStatusLabel(status: string) {
   if (status === "new") return "New";
-  if (status === "under_review") return "Under Review";
-  if (status === "awaiting_customer") return "Awaiting Customer";
+  if (status === "under_review") return "Awaiting admin";
+  if (status === "awaiting_customer") return "Awaiting customer";
   if (status === "resolved") return "Resolved";
   return status;
 }
@@ -53,12 +54,21 @@ export type ComplaintRow = {
   adminReply: string;
 };
 
+export type ComplaintAttachment = {
+  id: string;
+  kind: "image" | "audio";
+  mime: string;
+  size: number;
+  durationMs: number;
+};
+
 export type ComplaintMessage = {
   id: string;
   role: "customer" | "admin";
   body: string;
   internal: boolean;
   createdAt: string;
+  attachments: ComplaintAttachment[];
 };
 
 export type ComplaintEvent = {
@@ -84,6 +94,7 @@ export type ComplaintDetail = {
   events: ComplaintEvent[];
   order: ComplaintOrder | null;
   screenshot: string;
+  phone: string;
 };
 
 export type ComplaintStats = {
@@ -94,3 +105,26 @@ export type ComplaintStats = {
   awaiting: number;
   resolved: number;
 };
+
+export type ComplaintListSearch = {
+  q: string;
+  status: string;
+  category: string;
+  sort: "newest" | "oldest";
+  unread: "" | "1";
+  page: number;
+};
+
+export function complaintListSearch(search: Record<string, unknown>): ComplaintListSearch {
+  const statusRaw = typeof search.status === "string" ? search.status : "";
+  const categoryRaw = typeof search.category === "string" ? search.category : "";
+  const page = Math.round(Number(search.page) || 1);
+  return {
+    q: typeof search.q === "string" ? search.q.slice(0, 80) : "",
+    status: isComplaintStatus(statusRaw) ? statusRaw : "",
+    category: COMPLAINT_CATEGORIES.some((item) => item === categoryRaw) ? categoryRaw : "",
+    sort: search.sort === "oldest" ? "oldest" : "newest",
+    unread: search.unread === "1" || search.unread === 1 || search.unread === true ? "1" : "",
+    page: Number.isFinite(page) ? Math.max(1, Math.min(200, page)) : 1,
+  };
+}

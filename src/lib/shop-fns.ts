@@ -881,23 +881,41 @@ export const readComplaint = createServerFn({ method: "POST" })
     return readComplaintForSession(data.id);
   });
 
-export const replyComplaint = createServerFn({ method: "POST" })
-  .validator((input: { id?: string; body?: string }) => ({
+function replyFields(input: { id?: string; body?: string; image?: string; audio?: string; durationMs?: number; clientKey?: string } | null | undefined) {
+  const image = String(input?.image || "");
+  const audio = String(input?.audio || "");
+  return {
     id: String(input?.id || "").slice(0, 48),
     body: String(input?.body || "").slice(0, 4500),
-  }))
+    image: image.length > 1_800_000 ? "too-large" : image,
+    audio: audio.length > 1_800_000 ? "too-large" : audio,
+    durationMs: Math.max(0, Math.min(120_000, Math.round(Number(input?.durationMs) || 0))),
+    clientKey: String(input?.clientKey || "").slice(0, 80),
+  };
+}
+
+export const readComplaintFile = createServerFn({ method: "POST" })
+  .validator((input: { id?: string }) => ({ id: String(input?.id || "").slice(0, 48) }))
+  .handler(async ({ data }) => {
+    const { readComplaintFileForSession } = await import("@/lib/complaints.server");
+    return readComplaintFileForSession(data.id);
+  });
+
+export const replyComplaint = createServerFn({ method: "POST" })
+  .validator((input: { id?: string; body?: string; image?: string; audio?: string; durationMs?: number; clientKey?: string }) => replyFields(input))
   .handler(async ({ data }) => {
     const { replyComplaintForSession } = await import("@/lib/complaints.server");
-    return replyComplaintForSession(data.id, data.body);
+    return replyComplaintForSession(data.id, data.body, data);
   });
 
 export const adminComplaintDesk = createServerFn({ method: "POST" })
-  .validator((input: { q?: string; status?: string; category?: string; sort?: string; page?: number }) => ({
+  .validator((input: { q?: string; status?: string; category?: string; sort?: string; page?: number; unread?: boolean | string }) => ({
     q: String(input?.q || "").slice(0, 80),
     status: String(input?.status || "").slice(0, 40),
     category: String(input?.category || "").slice(0, 40),
     sort: input?.sort === "oldest" ? "oldest" : "newest",
     page: Math.max(1, Math.min(200, Math.round(Number(input?.page) || 1))),
+    unread: input?.unread === true || input?.unread === "1",
   }))
   .handler(async ({ data }) => {
     const { adminComplaintDeskForSession } = await import("@/lib/complaints.server");
@@ -905,14 +923,13 @@ export const adminComplaintDesk = createServerFn({ method: "POST" })
   });
 
 export const replyAdminComplaint = createServerFn({ method: "POST" })
-  .validator((input: { id?: string; body?: string; status?: string }) => ({
-    id: String(input?.id || "").slice(0, 48),
-    body: String(input?.body || "").slice(0, 4500),
+  .validator((input: { id?: string; body?: string; status?: string; image?: string; audio?: string; durationMs?: number; clientKey?: string }) => ({
+    ...replyFields(input),
     status: input?.status === "resolved" ? "resolved" : "awaiting_customer",
   }))
   .handler(async ({ data }) => {
     const { replyAdminComplaintForSession } = await import("@/lib/complaints.server");
-    return replyAdminComplaintForSession(data.id, data.body, data.status);
+    return replyAdminComplaintForSession(data.id, data.body, data.status, data);
   });
 
 export const noteAdminComplaint = createServerFn({ method: "POST" })

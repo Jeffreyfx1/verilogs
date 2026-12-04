@@ -1,11 +1,10 @@
 import { useEffect, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { toast } from "sonner";
+import { ComplaintComposer } from "@/components/complaint-composer";
 import { ComplaintThread, StatusHistory, StatusPill } from "@/components/complaint-view";
-import { Button, Field, inputClass } from "@/components/ui";
 import type { ComplaintDetail } from "@/lib/complaints";
 import { naira, when } from "@/lib/money";
-import { readComplaint, replyComplaint } from "@/lib/shop-fns";
+import { readComplaint } from "@/lib/shop-fns";
 import { useStore } from "@/lib/store";
 
 export const Route = createFileRoute("/dashboard/complaints/$id")({ component: ComplaintPage });
@@ -16,8 +15,6 @@ function ComplaintPage() {
   const [detail, setDetail] = useState<ComplaintDetail | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
-  const [body, setBody] = useState("");
-  const [busy, setBusy] = useState(false);
 
   const load = (spin: boolean) => {
     if (spin) setLoading(true);
@@ -44,7 +41,7 @@ function ComplaintPage() {
 
   const row = detail?.complaint;
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 pb-4">
       <Link to="/dashboard/complaints" className="text-sm font-semibold text-primary">Back to complaints</Link>
       {loading && !detail ? <p className="text-sm text-muted">Loading complaint…</p> : null}
       {error ? <p className="text-sm text-danger">{error}</p> : null}
@@ -61,6 +58,7 @@ function ComplaintPage() {
             </div>
             {row.orderRef ? <p className="mt-3 text-sm">Order reference {row.orderRef}</p> : null}
             {detail.order ? <p className="text-sm text-muted">{detail.order.title} · {detail.order.status} · {naira(detail.order.amount)}</p> : null}
+            <p className="mt-4 whitespace-pre-wrap text-sm">{row.body}</p>
             {detail.screenshot ? <img src={detail.screenshot} alt="Screenshot attached to this complaint" className="mt-3 max-h-80 rounded-xl border border-line object-contain" /> : null}
           </section>
           <section className="rounded-card border border-line bg-card p-5 shadow-card">
@@ -68,32 +66,9 @@ function ComplaintPage() {
             <div className="mt-3">
               <ComplaintThread messages={detail.messages} viewer="customer" />
             </div>
-            <form
-              className="mt-4 space-y-3"
-              onSubmit={(event) => {
-                event.preventDefault();
-                if (busy) return;
-                setBusy(true);
-                void replyComplaint({ data: { id, body } })
-                  .then((res) => {
-                    if (res.error) {
-                      toast.error(res.error);
-                      return;
-                    }
-                    toast.success("Reply sent");
-                    setBody("");
-                    boot(true);
-                    load(false);
-                  })
-                  .catch(() => toast.error("Could not send that reply."))
-                  .finally(() => setBusy(false));
-              }}
-            >
-              <Field label="Reply">
-                <textarea className={inputClass} required rows={4} maxLength={4000} value={body} onChange={(event) => setBody(event.target.value)} />
-              </Field>
-              <Button type="submit" busy={busy}>{busy ? "Sending…" : "Send reply"}</Button>
-            </form>
+            <div className="mt-4">
+              <ComplaintComposer complaintId={id} mode="customer" onSent={() => { boot(true); load(false); }} />
+            </div>
           </section>
           <StatusHistory events={detail.events} />
         </>
