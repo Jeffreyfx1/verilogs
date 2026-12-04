@@ -56,9 +56,55 @@ type Summary = {
 
 const emptySummary: Summary = { uncredited: 0, pending: 0, awaitingCredit: 0, linkedManual: 0, failed: 0, webhookFailures: 0, duplicateEvents: 0, ledgerMismatches: 0, lastRecovery: "" };
 
+type WalletRow = {
+  userId: string;
+  email: string;
+  json: number;
+  sql: number | null;
+  ledger: number;
+  unexplained: number;
+  classification: string;
+  possibleMissing: number | null;
+  firstLoggedSql: number | null;
+  firstLoggedJson: number | null;
+};
+
+type Wallets = {
+  changedBalances: false;
+  liveCustomers: number;
+  jsonHigher: { customers: number; amount: number };
+  sqlHigher: { customers: number; amount: number };
+  ledgerMismatches: { customers: number; amount: number };
+  possibleUnmigrated: { customers: number; amount: number; unknown: number };
+  recorded: { observations: number; possibleMissing: number };
+  rows: WalletRow[];
+};
+
+const emptyWallets: Wallets = {
+  changedBalances: false,
+  liveCustomers: 0,
+  jsonHigher: { customers: 0, amount: 0 },
+  sqlHigher: { customers: 0, amount: 0 },
+  ledgerMismatches: { customers: 0, amount: 0 },
+  possibleUnmigrated: { customers: 0, amount: 0, unknown: 0 },
+  recorded: { observations: 0, possibleMissing: 0 },
+  rows: [],
+};
+
+function walletClass(kind: string) {
+  if (kind === "json_credit_not_in_ledger") return "JSON credit is not in the ledger";
+  if (kind === "unseeded_json") return "JSON balance has no SQL row";
+  if (kind === "ledger_mismatch") return "SQL balance does not match its ledger";
+  if (kind === "cache_stale_json_ahead") return "JSON is a stale higher copy";
+  if (kind === "cache_stale_json_behind") return "JSON is a stale lower copy";
+  if (kind === "seeded_from_json") return "JSON was copied into a new SQL row";
+  return kind;
+}
+
 function DepositsPage() {
   const [rows, setRows] = useState<Row[]>([]);
   const [summary, setSummary] = useState<Summary>(emptySummary);
+  const [wallets, setWallets] = useState<Wallets>(emptyWallets);
   const [reference, setReference] = useState("");
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState("");
@@ -67,6 +113,7 @@ function DepositsPage() {
       if (res.error) toast.error(res.error);
       setRows(Array.isArray(res.rows) ? res.rows as Row[] : []);
       setSummary(res.summary || emptySummary);
+      setWallets(res.wallets || emptyWallets);
     }).catch(() => toast.error("Could not load deposits."));
   };
   useEffect(() => { load(); }, []);
@@ -129,6 +176,29 @@ function DepositsPage() {
           <div>Manual links kept: <span className="font-bold text-ink">{summary.linkedManual}. Not added again.</span></div>
         </dl>
         <p className="mt-2">Last automatic recovery: {summary.lastRecovery || "None yet"}</p>
+      </section>
+      <section className="rounded-card border border-line bg-card p-4 text-xs text-muted shadow-card">
+        <p className="text-sm font-bold text-ink">Legacy JSON wallet versus SQL</p>
+        <p className="mt-1">These figures were not added together, and neither balance was changed by this page.</p>
+        <dl className="mt-2 grid gap-1 sm:grid-cols-2">
+          <div>Live differences: <span className="font-bold text-ink">{wallets.liveCustomers}</span></div>
+          <div>JSON higher: <span className="font-bold text-ink">{wallets.jsonHigher.customers} · {naira(wallets.jsonHigher.amount)}</span></div>
+          <div>SQL higher: <span className="font-bold text-ink">{wallets.sqlHigher.customers} · {naira(wallets.sqlHigher.amount)}</span></div>
+          <div>SQL not equal to its ledger: <span className="font-bold text-ink">{wallets.ledgerMismatches.customers} · {naira(wallets.ledgerMismatches.amount)}</span></div>
+          <div>Possible unmigrated JSON credits: <span className="font-bold text-ink">{wallets.possibleUnmigrated.customers} · {naira(wallets.possibleUnmigrated.amount)}{wallets.possibleUnmigrated.unknown ? ` · ${wallets.possibleUnmigrated.unknown} unknown` : ""}</span></div>
+          <div>Archived observations: <span className="font-bold text-ink">{wallets.recorded.observations}</span></div>
+        </dl>
+        <div className="mt-3 space-y-2">
+          {wallets.rows.slice(0, 20).map((row) => (
+            <p key={row.userId}>
+              <span className="font-bold text-ink">{row.email || row.userId}</span>
+              {` · JSON ${naira(row.json)} · SQL ${row.sql === null ? "none" : naira(row.sql)} · ledger ${naira(row.ledger)} · ${walletClass(row.classification)}`}
+              {row.possibleMissing ? ` · possible missing ${naira(row.possibleMissing)}` : row.possibleMissing === null ? " · gap unknown until the ledger matches" : ""}
+              {row.firstLoggedJson !== null ? ` · first log JSON ${naira(row.firstLoggedJson)} SQL ${naira(row.firstLoggedSql || 0)}` : ""}
+            </p>
+          ))}
+          {!wallets.rows.length ? <p>No live JSON / SQL difference.</p> : null}
+        </div>
       </section>
       <div className="space-y-3">
         {rows.map((row) => {

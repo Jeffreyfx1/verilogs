@@ -167,13 +167,21 @@ export async function deleteLogProvider(id: string) {
   return { error: null as string | null, removed };
 }
 
+async function writeProviders(providers: unknown[]) {
+  const sql = await getSql();
+  await sql.query(
+    "update shop_state set doc = jsonb_set(doc::jsonb, '{providers}', $1::jsonb)::text, updated_at = now() where id = 'main'",
+    [JSON.stringify(providers)],
+  );
+}
+
 async function disableShopProvider(providerId: string) {
   const sql = await getSql();
   const rows = await sql<{ doc: string }>`select doc from shop_state where id = 'main'`;
   if (!rows[0]) return;
   const doc = JSON.parse(rows[0].doc) as { providers?: Array<Record<string, unknown>> };
-  doc.providers = (doc.providers || []).map((provider) => provider.id === providerId ? { ...provider, enabled: false } : provider);
-  await sql`update shop_state set doc = ${JSON.stringify(doc)} where id = 'main'`;
+  const providers = (doc.providers || []).map((provider) => provider.id === providerId ? { ...provider, enabled: false } : provider);
+  await writeProviders(providers);
 }
 
 async function shopPricing() {
@@ -211,7 +219,7 @@ async function ensureShopProvider(row: LogRow) {
         lastSync: null,
       });
       doc.providers = providers;
-      await sql`update shop_state set doc = ${JSON.stringify(doc)} where id = 'main'`;
+      await writeProviders(providers);
     }
   }
   await sql`update shop_log_providers set provider_id = ${id} where id = ${row.id}`;

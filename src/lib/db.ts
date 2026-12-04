@@ -108,8 +108,14 @@ if (!globalRef.__pgDropGuard && typeof process !== "undefined" && process.on) {
   globalRef.__pgDropGuard = true;
   process.on("uncaughtException", (err) => {
     const message = err instanceof Error ? err.message : String(err);
+    const code = err && typeof err === "object" && "code" in err ? String((err as { code?: string }).code || "") : "";
+    const stack = err instanceof Error ? err.stack || "" : "";
     if (/Connection terminated/i.test(message)) {
       console.error("Postgres connection dropped:", message);
+      return;
+    }
+    if (code === "ECONNRESET" || message === "aborted" || /abortIncoming/.test(stack)) {
+      console.error("Incoming connection reset (ECONNRESET / aborted). This handler did not change a wallet balance.");
       return;
     }
     console.error(err);

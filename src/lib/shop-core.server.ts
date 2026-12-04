@@ -44,7 +44,7 @@ import {
   upsertProductRows,
 } from "@/lib/product-rows.server";
 import { catalogSplitVerified, ensureCatalogSplit } from "@/lib/catalog-split.server";
-import { beginPurchaseKey, creditBalance, debitBalance, markPurchaseKey, overlayBalances, reconcilePurchases } from "@/lib/shop-wallet.server";
+import { beginPurchaseKey, balancesToStore, creditBalance, debitBalance, markPurchaseKey, overlayBalances, reconcilePurchases } from "@/lib/shop-wallet.server";
 import { recordReferral, reverseReferral, settleDepositCashback, settleReferral } from "@/lib/referral.server";
 import { REFERRAL_CASHBACK_NOTE } from "@/lib/referral";
 import {
@@ -219,7 +219,20 @@ export async function clearNumberCatalog() {
 
 async function writeState(doc: Data) {
   const sql = await getSql();
+  const storedRows = await sql<{ doc: string }>`select doc from shop_state where id = 'main'`;
+  const storedBalances = new Map<string, number>();
+  if (storedRows[0]?.doc) {
+    try {
+      const prev = JSON.parse(storedRows[0].doc) as { users?: { id?: string; balance?: number }[] };
+      for (const user of prev.users || []) {
+        if (user.id) storedBalances.set(user.id, Math.round(Number(user.balance) || 0));
+      }
+    } catch {
+      storedBalances.clear();
+    }
+  }
   doc = await overlayBalances(doc);
+  doc = { ...doc, users: await balancesToStore(doc, storedBalances) };
   let products: Data["products"] = [];
   if (!catalogSplitVerified()) {
     const rows = await sql<{ doc: string }>`select doc from shop_state where id = 'main'`;
@@ -307,24 +320,25 @@ let lightSyncedAt = 0;
 let depositSweepAt = 0;
 
 async function sweepPaystackDeposits() {
-  if (Date.now() - depositSweepAt < 60_000) return;
+  if (Date.now() - depositSweepAt < 60_000) return { credited: 0 };
   depositSweepAt = Date.now();
   const { recoverUncreditedDeposits, logDepositAction, verifyPaystack } = await import("@/lib/paystack-deposit.server");
   const result = await recoverUncreditedDeposits(verifyPaystack);
-  if (!result.credited && !result.heldRefs.length) return;
-  await logDepositAction("system", "open-deposits", `auto ${result.checked} credited ${result.credited} held ${result.held}`, "paystack.recover");
-  if (!result.heldRefs.length) return;
+  if (result.credited || result.heldRefs.length) {
+    await logDepositAction("system", "open-deposits", `auto ${result.checked} credited ${result.credited} held ${result.held}`, "paystack.recover");
+  }
+  if (!result.heldRefs.length) return result;
   const sql = await getSql();
   const since = new Date(Date.now() - 6 * 60 * 60 * 1000).toISOString();
   const recent = await sql.query<{ id: string }>(
     "select id from shop_admin_log where action = 'paystack.alert' and created_at > $1 limit 1",
     [since],
   );
-  if (recent[0]) return;
+  if (recent[0]) return result;
   await logDepositAction("system", result.heldRefs[0], `held ${result.heldRefs.length}`, "paystack.alert");
   const doc = await loadLight();
   const admins = doc.users.filter((user) => user.role === "admin").map((user) => user.id);
-  if (!admins.length) return;
+  if (!admins.length) return result;
   const sample = result.heldRefs.slice(0, 5).join(", ");
   await deliverSupportNotes(admins.map((userId) => ({
     userId,
@@ -332,6 +346,7 @@ async function sweepPaystackDeposits() {
     body: `${result.heldRefs.length} verified payment${result.heldRefs.length === 1 ? " is" : "s are"} still not in a wallet. ${sample}`,
     href: "/admin/deposits",
   })));
+  return result;
 }
 export async function currentShop(): Promise<ApplyResult> {
   let doc = await loadLight();
@@ -365,7 +380,8 @@ export async function currentShop(): Promise<ApplyResult> {
     console.error("purchase reconcile skipped", err instanceof Error ? err.message : err);
   }
   try {
-    await sweepPaystackDeposits();
+    const swept = await sweepPaystackDeposits();
+    if (swept.credited > 0) doc = await overlayBalances(doc);
   } catch (err) {
     console.error("paystack recover skipped", err instanceof Error ? err.message : err);
   }
