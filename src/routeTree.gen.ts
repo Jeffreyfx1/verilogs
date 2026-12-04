@@ -64,6 +64,7 @@ import { Route as DashboardTelegramRouteImport } from './routes/dashboard/telegr
 import { Route as DashboardVpnRouteImport } from './routes/dashboard/vpn'
 import { Route as DashboardWalletRouteImport } from './routes/dashboard/wallet'
 import { Route as PurchaseResultOrderIdRouteImport } from './routes/purchase-result.$orderId'
+import { Route as AdminComplaintsIndexRouteImport } from './routes/admin/complaints.index'
 import { Route as AdminComplaintsIdRouteImport } from './routes/admin/complaints.$id'
 import { Route as ApiGetatextWebhookRouteImport } from './routes/api/getatext/webhook'
 import { Route as ApiGoogleCallbackRouteImport } from './routes/api/google/callback'
@@ -72,6 +73,7 @@ import { Route as ApiPaystackWebhookRouteImport } from './routes/api/paystack/we
 import { Route as ApiSiteImageSlotRouteImport } from './routes/api/site-image.$slot'
 import { Route as ApiVeraGeminiCheckRouteImport } from './routes/api/vera/gemini-check'
 import { Route as ApiVeraStreamRouteImport } from './routes/api/vera/stream'
+import { Route as DashboardComplaintsIndexRouteImport } from './routes/dashboard/complaints.index'
 import { Route as DashboardComplaintsIdRouteImport } from './routes/dashboard/complaints.$id'
 
 const IndexRoute = IndexRouteImport.update({
@@ -349,6 +351,11 @@ const PurchaseResultOrderIdRoute = PurchaseResultOrderIdRouteImport.update({
   path: '/purchase-result/$orderId',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AdminComplaintsIndexRoute = AdminComplaintsIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => AdminComplaintsRoute,
+} as any)
 const AdminComplaintsIdRoute = AdminComplaintsIdRouteImport.update({
   id: '/$id',
   path: '/$id',
@@ -389,6 +396,12 @@ const ApiVeraStreamRoute = ApiVeraStreamRouteImport.update({
   path: '/api/vera/stream',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DashboardComplaintsIndexRoute =
+  DashboardComplaintsIndexRouteImport.update({
+    id: '/',
+    path: '/',
+    getParentRoute: () => DashboardComplaintsRoute,
+  } as any)
 const DashboardComplaintsIdRoute = DashboardComplaintsIdRouteImport.update({
   id: '/$id',
   path: '/$id',
@@ -460,6 +473,8 @@ export interface FileRoutesByFullPath {
   '/api/vera/gemini-check': typeof ApiVeraGeminiCheckRoute
   '/api/vera/stream': typeof ApiVeraStreamRoute
   '/dashboard/complaints/$id': typeof DashboardComplaintsIdRoute
+  '/admin/complaints/': typeof AdminComplaintsIndexRoute
+  '/dashboard/complaints/': typeof DashboardComplaintsIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -480,7 +495,6 @@ export interface FileRoutesByTo {
   '/admin/airtime': typeof AdminAirtimeRoute
   '/admin/brand': typeof AdminBrandRoute
   '/admin/catalog': typeof AdminCatalogRoute
-  '/admin/complaints': typeof AdminComplaintsRouteWithChildren
   '/admin/content': typeof AdminContentRoute
   '/admin/customers': typeof AdminCustomersRoute
   '/admin/deposits': typeof AdminDepositsRoute
@@ -500,7 +514,6 @@ export interface FileRoutesByTo {
   '/dashboard/airtime': typeof DashboardAirtimeRoute
   '/dashboard/announcements': typeof DashboardAnnouncementsRoute
   '/dashboard/bills': typeof DashboardBillsRoute
-  '/dashboard/complaints': typeof DashboardComplaintsRouteWithChildren
   '/dashboard/data': typeof DashboardDataRoute
   '/dashboard/extra': typeof DashboardExtraRoute
   '/dashboard/history': typeof DashboardHistoryRoute
@@ -524,6 +537,8 @@ export interface FileRoutesByTo {
   '/api/vera/gemini-check': typeof ApiVeraGeminiCheckRoute
   '/api/vera/stream': typeof ApiVeraStreamRoute
   '/dashboard/complaints/$id': typeof DashboardComplaintsIdRoute
+  '/admin/complaints': typeof AdminComplaintsIndexRoute
+  '/dashboard/complaints': typeof DashboardComplaintsIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -591,6 +606,8 @@ export interface FileRoutesById {
   '/api/vera/gemini-check': typeof ApiVeraGeminiCheckRoute
   '/api/vera/stream': typeof ApiVeraStreamRoute
   '/dashboard/complaints/$id': typeof DashboardComplaintsIdRoute
+  '/admin/complaints/': typeof AdminComplaintsIndexRoute
+  '/dashboard/complaints/': typeof DashboardComplaintsIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -659,6 +676,8 @@ export interface FileRouteTypes {
     | '/api/vera/gemini-check'
     | '/api/vera/stream'
     | '/dashboard/complaints/$id'
+    | '/admin/complaints/'
+    | '/dashboard/complaints/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -679,7 +698,6 @@ export interface FileRouteTypes {
     | '/admin/airtime'
     | '/admin/brand'
     | '/admin/catalog'
-    | '/admin/complaints'
     | '/admin/content'
     | '/admin/customers'
     | '/admin/deposits'
@@ -699,7 +717,6 @@ export interface FileRouteTypes {
     | '/dashboard/airtime'
     | '/dashboard/announcements'
     | '/dashboard/bills'
-    | '/dashboard/complaints'
     | '/dashboard/data'
     | '/dashboard/extra'
     | '/dashboard/history'
@@ -723,6 +740,8 @@ export interface FileRouteTypes {
     | '/api/vera/gemini-check'
     | '/api/vera/stream'
     | '/dashboard/complaints/$id'
+    | '/admin/complaints'
+    | '/dashboard/complaints'
   id:
     | '__root__'
     | '/'
@@ -789,6 +808,8 @@ export interface FileRouteTypes {
     | '/api/vera/gemini-check'
     | '/api/vera/stream'
     | '/dashboard/complaints/$id'
+    | '/admin/complaints/'
+    | '/dashboard/complaints/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -1206,6 +1227,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof PurchaseResultOrderIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/admin/complaints/': {
+      id: '/admin/complaints/'
+      path: '/'
+      fullPath: '/admin/complaints/'
+      preLoaderRoute: typeof AdminComplaintsIndexRouteImport
+      parentRoute: typeof AdminComplaintsRoute
+    }
     '/admin/complaints/$id': {
       id: '/admin/complaints/$id'
       path: '/$id'
@@ -1262,6 +1290,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiVeraStreamRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/dashboard/complaints/': {
+      id: '/dashboard/complaints/'
+      path: '/'
+      fullPath: '/dashboard/complaints/'
+      preLoaderRoute: typeof DashboardComplaintsIndexRouteImport
+      parentRoute: typeof DashboardComplaintsRoute
+    }
     '/dashboard/complaints/$id': {
       id: '/dashboard/complaints/$id'
       path: '/$id'
@@ -1274,10 +1309,12 @@ declare module '@tanstack/react-router' {
 
 interface AdminComplaintsRouteChildren {
   AdminComplaintsIdRoute: typeof AdminComplaintsIdRoute
+  AdminComplaintsIndexRoute: typeof AdminComplaintsIndexRoute
 }
 
 const AdminComplaintsRouteChildren: AdminComplaintsRouteChildren = {
   AdminComplaintsIdRoute: AdminComplaintsIdRoute,
+  AdminComplaintsIndexRoute: AdminComplaintsIndexRoute,
 }
 
 const AdminComplaintsRouteWithChildren = AdminComplaintsRoute._addFileChildren(
@@ -1336,10 +1373,12 @@ const AdminRouteWithChildren = AdminRoute._addFileChildren(AdminRouteChildren)
 
 interface DashboardComplaintsRouteChildren {
   DashboardComplaintsIdRoute: typeof DashboardComplaintsIdRoute
+  DashboardComplaintsIndexRoute: typeof DashboardComplaintsIndexRoute
 }
 
 const DashboardComplaintsRouteChildren: DashboardComplaintsRouteChildren = {
   DashboardComplaintsIdRoute: DashboardComplaintsIdRoute,
+  DashboardComplaintsIndexRoute: DashboardComplaintsIndexRoute,
 }
 
 const DashboardComplaintsRouteWithChildren =
