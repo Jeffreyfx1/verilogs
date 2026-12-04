@@ -160,6 +160,14 @@ export const pixelDesk = createServerFn({ method: "GET" }).handler(async () => {
   return pixelDeskData();
 });
 
+export const pixelRetryFailed = createServerFn({ method: "POST" }).handler(async () => {
+  const { adminContext } = await core();
+  const admin = await adminContext();
+  if (!admin) return { error: "Only an admin can do that.", state: "failed", code: "", detail: "", checked: 0, accepted: 0, failed: 0, skipped: 0, pending: 0 };
+  const { retryEligibleServerEvents } = await import("@/lib/tiktok-log.server");
+  return retryEligibleServerEvents();
+});
+
 export const pixelApiRetry = createServerFn({ method: "POST" })
   .validator((input: { kind?: string; id?: string }) => ({
     kind: input?.kind === "wallet" ? "wallet" as const : "purchase" as const,

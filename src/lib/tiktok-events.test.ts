@@ -5,11 +5,15 @@ import { contentParams, purchaseTrackingDecision } from "@/lib/tiktok";
 import {
   TIKTOK_EVENT_TRACK_URL,
   buildEventsApiBody,
+  classifyTikTokAuth,
+  describeAccessToken,
   hashExternalId,
   postTikTokEvent,
+  readAccessToken,
   readTikTokApiResult,
+  serverEventRetryEligible,
 } from "@/lib/tiktok-events.server";
-import { emitServerEvent, reportSettledPaystack } from "@/lib/tiktok-log.server";
+import { emitServerEvent, reportSettledPaystack, retryEligibleServerEvents } from "@/lib/tiktok-log.server";
 
 const TOKEN = "testtokenABC12345";
 
@@ -318,5 +322,135 @@ test("settled Paystack callbacks send one Purchase or one wallet event and skip 
     if (prevToken == null) delete process.env.TIKTOK_ACCESS_TOKEN;
     else process.env.TIKTOK_ACCESS_TOKEN = prevToken;
     globalThis.fetch = prevFetch;
+  }
+});
+
+test("quoted and Bearer token values are unwrapped and never described", () => {
+  const secret = "supersecretTOKEN99";
+  assert.equal(readAccessToken({ TIKTOK_ACCESS_TOKEN: `  "Bearer ${secret}"  ` }), secret);
+  assert.equal(readAccessToken({ TIKTOK_ACCESS_TOKEN: `Access-Token: ${secret}` }), secret);
+  assert.equal(readAccessToken({ TIKTOK_ACCESS_TOKEN: "abc defghij" }), "");
+  const described = describeAccessToken({ TIKTOK_ACCESS_TOKEN: `"Bearer ${secret}"`, VITE_TIKTOK_ACCESS_TOKEN: secret });
+  assert.equal(described.configured, true);
+  assert.equal(described.source, "TIKTOK_ACCESS_TOKEN");
+  assert.equal(JSON.stringify(described).includes(secret), false);
+  assert.match(described.note, /quotes/);
+  assert.match(described.note, /Bearer/);
+  assert.match(described.note, /VITE_TIKTOK_ACCESS_TOKEN/);
+  const missing = describeAccessToken({ VITE_TIKTOK_ACCESS_TOKEN: secret });
+  assert.equal(missing.configured, false);
+  assert.equal(JSON.stringify(missing).includes(secret), false);
+});
+
+test("40105 is an authentication failure and is not treated as delivered", async () => {
+  assert.equal(classifyTikTokAuth({ code: "40105", detail: "Access token is incorrect or has been revoked.", configured: true }).state, "failed");
+  assert.equal(classifyTikTokAuth({ code: "40002", detail: "data: Length must be between 1 and 1000.", configured: true }).state, "verified");
+  assert.equal(classifyTikTokAuth({ code: "40000", detail: "pixel_code is invalid", configured: true }).state, "failed");
+  assert.equal(classifyTikTokAuth({ code: "timeout", detail: "TikTok timed out", configured: true }).state, "unreachable");
+  assert.equal(classifyTikTokAuth({ code: "", detail: "", configured: false }).state, "not_configured");
+  assert.equal(serverEventRetryEligible({ eventId: "purchase:a", eventName: "Purchase", apiStatus: "error", apiCode: "40105" }), true);
+  assert.equal(serverEventRetryEligible({ eventId: "wallet:a", eventName: "WalletDeposit", apiStatus: "unconfigured", apiCode: "unconfigured" }), true);
+  assert.equal(serverEventRetryEligible({ eventId: "purchase:a", eventName: "Purchase", apiStatus: "accepted", apiCode: "0" }), false);
+  assert.equal(serverEventRetryEligible({ eventId: "purchase:a", eventName: "Purchase", apiStatus: "error", apiCode: "40002" }), false);
+  assert.equal(serverEventRetryEligible({ eventId: "view:a", eventName: "ViewContent", apiStatus: "error", apiCode: "40105" }), false);
+  let calls = 0;
+  const rejected = await postTikTokEvent({
+    body: { event_source: "web", data: [] },
+    token: TOKEN,
+    sleep: async () => undefined,
+    fetchImpl: async () => {
+      calls += 1;
+      return new Response(JSON.stringify({ code: 40105, message: `Access token is incorrect or has been revoked. ${TOKEN}` }), { status: 401 });
+    },
+  });
+  assert.equal(rejected.accepted, false);
+  assert.equal(rejected.attempts, 1);
+  assert.equal(rejected.code, "40105");
+  assert.equal(rejected.detail.includes(TOKEN), false);
+  assert.equal(calls, 1);
+  assert.equal(readTikTokApiResult(200, JSON.stringify({ code: 40105, message: "Access token is incorrect or has been revoked." })).accepted, false);
+});
+
+test("a rejected token does not retry Purchase rows, and a verified token retries the original id once", async () => {
+  const prevToken = process.env.TIKTOK_ACCESS_TOKEN;
+  const secret = "quotedtokenVALUE99";
+  const orderId = "ttq40105-buy";
+  const refundId = "ttq40105-back";
+  const userId = "ttq40105-user";
+  process.env.TIKTOK_ACCESS_TOKEN = `"Bearer ${secret}"`;
+  const sql = await getSql();
+  const before = await sql.query<{ doc: string }>("select doc from shop_state where id = 'main'");
+  const doc = JSON.stringify({
+    users: [{ id: userId, role: "customer" }],
+    orders: [
+      { id: orderId, userId, productId: "wa-1", category: "logs", title: "Gmail", amount: 1800, status: "completed", phone: "", code: "", server: "", network: "", detail: "" },
+      { id: refundId, userId, productId: "wa-2", category: "logs", title: "Refunded", amount: 900, status: "refunded", phone: "", code: "", server: "", network: "", detail: "" },
+    ],
+    txns: [],
+  });
+  const purchases: string[] = [];
+  let probes = 0;
+  const fetchImpl = (async (_url: string | URL | Request, init?: RequestInit) => {
+    const headers = new Headers(init?.headers);
+    assert.equal(headers.get("Access-Token"), secret);
+    assert.equal(String(init?.body).includes(secret), false);
+    assert.equal(String(init?.body).includes(userId), false);
+    const body = JSON.parse(String(init?.body)) as { event_source_id?: string; data?: Array<{ event?: string; event_id?: string; properties?: { currency?: string; value?: number } }> };
+    assert.equal(String(_url), TIKTOK_EVENT_TRACK_URL);
+    if (!body.data?.length) {
+      probes += 1;
+      return new Response(JSON.stringify({ code: probes === 1 ? 40105 : 40002, message: probes === 1 ? "Access token is incorrect or has been revoked." : "data: Length must be between 1 and 1000." }), { status: 200 });
+    }
+    purchases.push(`${body.data[0].event}:${body.data[0].event_id}:${body.data[0].properties?.value}:${body.data[0].properties?.currency}`);
+    return new Response(JSON.stringify({ code: 0, message: "OK" }), { status: 200 });
+  }) as typeof fetch;
+  try {
+    await sql.query("insert into shop_state (id, doc) values ('main', $1) on conflict (id) do update set doc = $1", [doc]);
+    await sql.query(
+      `insert into shop_pixel_events (event_id, event_name, status, path, value_ngn, content_id, detail, api_status, api_code, api_detail) values
+       ($1, 'Purchase', 'sent', '', 1800, 'wa-1', 'purchase', 'error', '40105', 'Access token is incorrect or has been revoked.'),
+       ($2, 'Purchase', 'sent', '', 900, 'wa-2', 'purchase', 'error', '40105', 'Access token is incorrect or has been revoked.'),
+       ($3, 'Purchase', 'sent', '', 500, 'wa-3', 'purchase', 'error', '40002', 'payload rejected')`,
+      [`purchase:${orderId}`, `purchase:${refundId}`, "purchase:ttq40105-bad"],
+    );
+    const blocked = await retryEligibleServerEvents({ fetchImpl, sleep: async () => undefined });
+    assert.equal(blocked.state, "failed");
+    assert.equal(blocked.code, "40105");
+    assert.equal(blocked.checked, 0);
+    assert.equal(blocked.accepted, 0);
+    assert.equal(purchases.length, 0);
+    assert.equal(JSON.stringify(blocked).includes(secret), false);
+    const held = await sql.query<{ api_status: string; api_code: string }>("select api_status, api_code from shop_pixel_events where event_id = $1", [`purchase:${orderId}`]);
+    assert.equal(held[0].api_status, "error");
+    assert.equal(held[0].api_code, "40105");
+
+    const retried = await retryEligibleServerEvents({ fetchImpl, sleep: async () => undefined });
+    assert.equal(retried.state, "verified");
+    assert.equal(retried.error, null);
+    assert.equal(retried.accepted, 1);
+    assert.deepEqual(purchases, [`Purchase:purchase:${orderId}:1800:NGN`]);
+    const stored = await sql.query<{ api_status: string; api_code: string; api_detail: string }>(
+      "select api_status, api_code, api_detail from shop_pixel_events where event_id = $1",
+      [`purchase:${orderId}`],
+    );
+    assert.equal(stored[0].api_status, "accepted");
+    assert.equal(stored[0].api_code, "0");
+    assert.equal(stored[0].api_detail.includes(secret), false);
+    const refunded = await sql.query<{ api_status: string }>("select api_status from shop_pixel_events where event_id = $1", [`purchase:${refundId}`]);
+    assert.equal(refunded[0].api_status, "skipped");
+    const invalid = await sql.query<{ api_status: string; api_code: string }>("select api_status, api_code from shop_pixel_events where event_id = $1", ["purchase:ttq40105-bad"]);
+    assert.equal(invalid[0].api_status, "error");
+    assert.equal(invalid[0].api_code, "40002");
+
+    const again = await retryEligibleServerEvents({ fetchImpl, sleep: async () => undefined });
+    assert.equal(again.accepted, 0);
+    assert.deepEqual(purchases, [`Purchase:purchase:${orderId}:1800:NGN`]);
+  } finally {
+    await sql.query("delete from shop_pixel_events where event_id like $1", ["purchase:ttq40105%"]);
+    await sql.query("delete from shop_pixel_events where event_id like $1", ["dup:purchase:ttq40105%"]);
+    if (before[0]) await sql.query("update shop_state set doc = $1 where id = 'main'", [before[0].doc]);
+    else await sql.query("delete from shop_state where id = 'main'");
+    if (prevToken == null) delete process.env.TIKTOK_ACCESS_TOKEN;
+    else process.env.TIKTOK_ACCESS_TOKEN = prevToken;
   }
 });

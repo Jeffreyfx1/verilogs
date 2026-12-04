@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { toast } from "sonner";
-import { pixelDesk } from "@/lib/shop-fns";
+import { pixelDesk, pixelRetryFailed } from "@/lib/shop-fns";
 import { tiktokRuntime, type TikTokRuntime } from "@/lib/tiktok-client";
 import { when } from "@/lib/money";
 
@@ -9,13 +9,37 @@ export const Route = createFileRoute("/admin/pixel")({ component: PixelDesk });
 
 type Desk = Awaited<ReturnType<typeof pixelDesk>>;
 
+function authLabel(state: string) {
+  if (state === "verified") return "Verified";
+  if (state === "failed") return "Failed";
+  if (state === "unreachable") return "Unreachable";
+  return "Not configured";
+}
+
 function PixelDesk() {
   const [desk, setDesk] = useState<Desk | null>(null);
   const [browser, setBrowser] = useState<TikTokRuntime | null>(null);
+  const [busy, setBusy] = useState(false);
+  function load() {
+    return pixelDesk().then(setDesk).catch(() => toast.error("Could not load TikTok pixel diagnostics."));
+  }
   useEffect(() => {
     setBrowser(tiktokRuntime());
-    pixelDesk().then(setDesk).catch(() => toast.error("Could not load TikTok pixel diagnostics."));
+    void load();
   }, []);
+  async function retry() {
+    setBusy(true);
+    try {
+      const res = await pixelRetryFailed();
+      if (res.error) toast.error(res.error);
+      else toast.success(`TikTok accepted ${res.accepted} of ${res.checked} retried events.`);
+      await load();
+    } catch {
+      toast.error("Could not retry failed events.");
+    } finally {
+      setBusy(false);
+    }
+  }
   const script = !browser ? "Not checked" : browser.scriptError ? browser.scriptError : browser.scriptLoaded ? "events.js loaded" : browser.stubInstalled ? "Stub queued. events.js has not confirmed yet." : "Not loaded in this browser";
   return (
     <div className="space-y-4">
@@ -30,7 +54,10 @@ function PixelDesk() {
           <p><span className="text-muted">Pixel: </span>{desk ? (desk.configured ? "Configured" : "Not configured") : "Loading…"}</p>
           <p><span className="text-muted">Name: </span>{desk?.pixelName || "VERILOGS"}</p>
           <p><span className="text-muted">Pixel ID: </span>{desk?.pixelId || "None"}</p>
-          <p><span className="text-muted">Events API: </span>{desk ? (desk.eventsApi ? "Configured" : "Not configured. Set TIKTOK_ACCESS_TOKEN on Render.") : "…"}</p>
+          <p><span className="text-muted">Token configured: </span>{desk ? (desk.tokenConfigured ? "Yes. Read from TIKTOK_ACCESS_TOKEN." : "No") : "…"}</p>
+          {desk?.tokenNote ? <p>{desk.tokenNote}</p> : null}
+          <p><span className="text-muted">Authentication: </span>{desk ? `${authLabel(desk.authState)}${desk.authCode ? ` · ${desk.authCode}` : ""}` : "…"}</p>
+          {desk?.authDetail ? <p>{desk.authDetail}</p> : null}
           <p><span className="text-muted">Test event code: </span>{desk ? (desk.eventsApiTest ? "Set" : "Not set") : "…"}</p>
           <p><span className="text-muted">Base script in this browser: </span>{script}</p>
           <p><span className="text-muted">Last page in this browser: </span>{browser?.lastPage ? `${browser.lastPage} · ${browser.lastPageAt ? when(browser.lastPageAt) : ""}` : "None yet"}</p>
@@ -49,7 +76,11 @@ function PixelDesk() {
       </section>
       <section className="rounded-2xl border border-line bg-card p-4">
         <h2 className="text-lg font-extrabold">Server log</h2>
-        <p className="mt-2 text-sm text-muted">Browser rows sent {desk?.sent ?? "…"} · Duplicates blocked {desk?.duplicates ?? "…"} · Browser errors {desk?.errors ?? "…"} · Events API delivery errors {desk?.apiErrors ?? "…"}</p>
+        <p className="mt-2 text-sm text-muted">Browser events sent {desk?.sent ?? "…"} · Duplicate events blocked {desk?.duplicates ?? "…"} · Browser errors {desk?.errors ?? "…"} · Events API delivery errors {desk?.apiErrors ?? "…"} · Pending retry count {desk?.pendingRetries ?? "…"}</p>
+        <p className="mt-2 text-sm text-muted">A retry uses the original event id. It is marked accepted only when TikTok returns HTTP 200 and code 0. Refunded, cancelled, and already accepted events are not sent again.</p>
+        <button type="button" className="btn-accent mt-3 rounded-2xl px-4 py-2 text-sm font-extrabold text-white disabled:opacity-60" disabled={busy} onClick={() => void retry()}>
+          {busy ? "Checking TikTok…" : "Retry eligible failed events"}
+        </button>
         <p className="mt-1 text-sm">
           <span className="text-muted">Last browser dispatch: </span>
           {desk?.lastSent ? `${desk.lastSent.eventName} · ${desk.lastSent.contentId || "no content"} · ₦${desk.lastSent.value} · ${desk.lastSent.eventId} · ${when(desk.lastSent.at)}` : "None stored"}

@@ -16,7 +16,11 @@ Server events use TikTok Events API 2.0.
 
 `POST https://business-api.tiktok.com/open_api/v1.3/event/track/`
 
-Header `Access-Token` is `TIKTOK_ACCESS_TOKEN` from the server environment. The token is not in frontend code, GitHub, browser responses, or the admin page. An optional `TIKTOK_TEST_EVENT_CODE` is sent only while that variable is set, so test events can show in Events Manager. Remove it after testing.
+Header `Access-Token` is the raw `TIKTOK_ACCESS_TOKEN` from the server environment, read when the request is made, not from the browser bundle. Surrounding quotes and a leading `Bearer` or `Access-Token:` label are removed. A value with spaces or line breaks is not sent. `VITE_TIKTOK_ACCESS_TOKEN` is ignored so a secret is not shipped to the browser. The token is not in frontend code, GitHub, browser responses, logs, or the admin page. An optional `TIKTOK_TEST_EVENT_CODE` is sent only while that variable is set, so test events can show in Events Manager. Remove it after testing.
+
+TikTok error `40105` means the token is incorrect or revoked. Generate a new token in Events Manager for pixel `DC7C2RJC77UEMI1PSVN0` and set `TIKTOK_ACCESS_TOKEN` on Render, then restart the service. `/admin/pixel` checks that token with an empty event list. That check is not a Purchase. Authentication is verified only when TikTok accepts the token. A purchase or wallet row is accepted only when the real event returns HTTP 200 and code `0`.
+
+Purchase and WalletDeposit failures caused by a rejected token, a missing token, or a timeout can be retried from `/admin/pixel`. The retry keeps the original event id (`purchase:<orderId>` or `wallet:<reference>`). Refunded, cancelled, expired, already accepted, and validation-rejected rows are not sent again. If TikTok does not authenticate the token, nothing is retried.
 
 Purchase and WalletDeposit are sent from the server as well as the browser. Both use the same event name and the same event id (`purchase:<orderId>` or `wallet:<reference>`). TikTok deduplicates on that pair plus the pixel code. The server rebuilds the product, the naira value, and `currency: NGN`. It does not send email, phone, SMS codes, or the raw user id. The customer key is a SHA-256 of the internal user id.
 
@@ -63,7 +67,7 @@ If a deposit immediately buys a number (`bought` is true), WalletDeposit is skip
 9. Refresh that result page. Confirm Purchase does not fire again.
 10. Fund the wallet without buying. Confirm WalletDeposit for the credited naira, not a Purchase. A failed or pending payment must not appear.
 
-The admin page `/admin/pixel` shows whether the pixel ID is configured, whether **this browser** loaded `events.js`, whether the Events API token is present (not the token itself), the last browser dispatch, the last server event TikTok accepted, the last server failure with its API code, duplicate rows, and delivery errors. It is not an Events Manager receipt. "Base script loaded" is this browser only.
+The admin page `/admin/pixel` shows whether the pixel ID is configured, whether the server has `TIKTOK_ACCESS_TOKEN` (not the token itself), whether TikTok verified or rejected that token, the last browser dispatch, the last server event TikTok accepted, the last server failure with its API code, duplicate rows, delivery errors, and how many failed server events can still be retried. It is not an Events Manager receipt. "Base script loaded" is this browser only.
 
 ## Real purchase check from this workspace
 

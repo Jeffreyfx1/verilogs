@@ -1,11 +1,14 @@
 import { getSql } from "@/lib/db";
 import {
   buildEventsApiBody,
+  describeAccessToken,
   hashExternalId,
   postTikTokEvent,
+  probeTikTokAccess,
   readAccessToken,
   readTestEventCode,
   redactSecret,
+  serverEventRetryEligible,
   type ServerEventName,
 } from "@/lib/tiktok-events.server";
 import {
@@ -224,7 +227,7 @@ async function deliverStoredEvent(input: EmitInput) {
   const claimed = await sql.query<{ event_id: string }>(
     `update shop_pixel_events set api_status = 'sending', api_at = now()
      where event_id = $1 and (
-       api_status in ('', 'error')
+       api_status in ('', 'error', 'unconfigured')
        or (api_status = 'sending' and (api_at is null or api_at < now() - interval '60 seconds'))
      )
      returning event_id`,
@@ -409,6 +412,171 @@ async function browserHints() {
   }
 }
 
+async function countPendingRetries() {
+  const sql = await getSql();
+  const rows = await sql.query<{ event_id: string; event_name: string; api_status: string; api_code: string }>(
+    `select event_id, event_name, api_status, api_code from shop_pixel_events
+     where event_name in ('Purchase', 'WalletDeposit') and api_status in ('error', 'unconfigured')`,
+  );
+  return rows.filter((row) => serverEventRetryEligible({
+    eventId: row.event_id,
+    eventName: row.event_name,
+    apiStatus: row.api_status,
+    apiCode: row.api_code,
+  })).length;
+}
+
+async function markPixelSkipped(eventId: string, reason: string) {
+  const sql = await getSql();
+  await sql.query(
+    `update shop_pixel_events set api_status = 'skipped', api_code = 'ineligible', api_detail = $2, api_at = now()
+     where event_id = $1 and api_status <> 'accepted'`,
+    [eventId, cleanLabel(reason, 80) || "not eligible"],
+  );
+  return { accepted: false, skipped: true as const };
+}
+
+async function resendStoredEvent(eventId: string, eventName: string, options?: { fetchImpl?: typeof fetch; sleep?: (ms: number) => Promise<void> }) {
+  if (eventName === "Purchase") {
+    const orderId = eventId.slice("purchase:".length).slice(0, 80);
+    if (!orderId || eventId !== `purchase:${orderId}`) return markPixelSkipped(eventId, "bad id");
+    const order = await readShopOrder(orderId);
+    if (!order?.userId) return markPixelSkipped(eventId, "order missing");
+    const { purchaseView } = await import("@/lib/fulfilment");
+    const view = purchaseView(order, order.messages || []);
+    const decision = purchaseTrackingDecision({
+      orderId: order.id,
+      productId: order.productId || "",
+      title: view.title,
+      service: view.service || order.service || "",
+      category: order.category,
+      amount: Math.round(Number(order.amount) || 0),
+      status: order.status,
+      phase: view.phase,
+      quantity: 1,
+    });
+    if (!decision.fire || !decision.props || decision.eventId !== eventId) return markPixelSkipped(eventId, decision.reason || "not eligible");
+    const delivery = await deliverStoredEvent({
+      eventName: "Purchase",
+      eventId,
+      props: decision.props,
+      userId: order.userId,
+      pageUrl: pageUrl(`/purchase-result/${encodeURIComponent(order.id)}`),
+      contentId: decision.props.content_id,
+      value: decision.props.value || 0,
+      detail: "purchase",
+      fetchImpl: options?.fetchImpl,
+      sleep: options?.sleep,
+    });
+    return { accepted: delivery.accepted, skipped: delivery.reason === "duplicate" };
+  }
+  if (eventName === "WalletDeposit") {
+    const reference = eventId.slice("wallet:".length).replace(/[^\w-]/g, "").slice(0, 80);
+    if (!reference || eventId !== `wallet:${reference}`) return markPixelSkipped(eventId, "bad id");
+    const sql = await getSql();
+    const deposits = await sql.query<{ reference: string; user_id: string; credit: number; status: string }>(
+      "select reference, user_id, credit, status from shop_deposits where reference = $1",
+      [reference],
+    );
+    const deposit = deposits[0];
+    if (!deposit || deposit.status !== "credited") return markPixelSkipped(eventId, deposit ? "unverified" : "deposit missing");
+    if (await linkedPurchaseOrderId(reference)) return markPixelSkipped(eventId, "purchase");
+    const decision = walletTrackingDecision({ reference: deposit.reference, amount: Number(deposit.credit) || 0, status: deposit.status });
+    if (!decision.fire || !decision.props || decision.eventId !== eventId) return markPixelSkipped(eventId, decision.reason || "not eligible");
+    const delivery = await deliverStoredEvent({
+      eventName: "WalletDeposit",
+      eventId,
+      props: decision.props,
+      userId: deposit.user_id,
+      pageUrl: pageUrl("/dashboard/wallet"),
+      contentId: "wallet",
+      value: decision.props.value || 0,
+      detail: "wallet",
+      fetchImpl: options?.fetchImpl,
+      sleep: options?.sleep,
+    });
+    return { accepted: delivery.accepted, skipped: delivery.reason === "duplicate" };
+  }
+  return markPixelSkipped(eventId, "unsupported");
+}
+
+export async function retryEligibleServerEvents(options?: { fetchImpl?: typeof fetch; sleep?: (ms: number) => Promise<void> }) {
+  const described = describeAccessToken();
+  const pendingNow = async () => {
+    try {
+      return await countPendingRetries();
+    } catch {
+      return 0;
+    }
+  };
+  if (!described.configured) {
+    return {
+      error: described.note || "TIKTOK_ACCESS_TOKEN is not set on the server.",
+      state: "not_configured" as const,
+      code: "",
+      detail: described.note,
+      checked: 0,
+      accepted: 0,
+      failed: 0,
+      skipped: 0,
+      pending: await pendingNow(),
+    };
+  }
+  const auth = await probeTikTokAccess({ fetchImpl: options?.fetchImpl });
+  if (auth.state !== "verified") {
+    return {
+      error: "TikTok did not authenticate this token, so no event was retried.",
+      state: auth.state,
+      code: auth.code,
+      detail: auth.detail,
+      checked: 0,
+      accepted: 0,
+      failed: 0,
+      skipped: 0,
+      pending: await pendingNow(),
+    };
+  }
+  const sql = await getSql();
+  const rows = await sql.query<{ event_id: string; event_name: string; api_status: string; api_code: string }>(
+    `select event_id, event_name, api_status, api_code from shop_pixel_events
+     where event_name in ('Purchase', 'WalletDeposit') and api_status in ('error', 'unconfigured')
+     order by created_at asc
+     limit 30`,
+  );
+  let checked = 0;
+  let accepted = 0;
+  let failed = 0;
+  let skipped = 0;
+  for (const row of rows) {
+    const eligible = serverEventRetryEligible({
+      eventId: row.event_id,
+      eventName: row.event_name,
+      apiStatus: row.api_status,
+      apiCode: row.api_code,
+    });
+    if (!eligible) {
+      skipped += 1;
+      continue;
+    }
+    checked += 1;
+    const result = await resendStoredEvent(row.event_id, row.event_name, options);
+    if (result.accepted) accepted += 1;
+    else if (result.skipped) skipped += 1;
+    else failed += 1;
+  }
+  return {
+    error: null as string | null,
+    state: "verified" as const,
+    code: auth.code,
+    detail: auth.detail,
+    checked,
+    accepted,
+    failed,
+    skipped,
+    pending: await pendingNow(),
+  };
+}
+
 export async function pixelDeskData() {
   const { adminContext } = await import("@/lib/shop-core.server");
   const admin = await adminContext();
@@ -419,6 +587,12 @@ export async function pixelDeskData() {
     pixelId: pixelId || "",
     pixelName: "VERILOGS",
     eventsApi: false,
+    tokenConfigured: false,
+    tokenNote: "",
+    authState: "not_configured" as "not_configured" | "verified" | "failed" | "unreachable",
+    authCode: "",
+    authDetail: "",
+    pendingRetries: 0,
     eventsApiTest: false,
     events: [...TIKTOK_EVENTS],
     omitted: [
@@ -467,10 +641,35 @@ export async function pixelDeskData() {
     contentId: row.content_id,
     apiCode: row.api_code,
   });
+  const described = describeAccessToken();
+  let auth: { state: "not_configured" | "verified" | "failed" | "unreachable"; code: string; detail: string } = {
+    state: described.configured ? "failed" : "not_configured",
+    code: "",
+    detail: described.note,
+  };
+  if (described.configured) {
+    try {
+      auth = await probeTikTokAccess();
+    } catch {
+      auth = { state: "unreachable", code: "network", detail: "TikTok could not be reached. Nothing was marked accepted." };
+    }
+  }
+  let pendingRetries = 0;
+  try {
+    pendingRetries = await countPendingRetries();
+  } catch {
+    pendingRetries = 0;
+  }
   return {
     ...empty,
     error: null as string | null,
-    eventsApi: !!token,
+    eventsApi: described.configured,
+    tokenConfigured: described.configured,
+    tokenNote: described.note,
+    authState: auth.state,
+    authCode: auth.code,
+    authDetail: redactSecret(auth.detail, token),
+    pendingRetries,
     eventsApiTest: !!readTestEventCode(),
     lastSent: last[0] ? {
       eventName: last[0].event_name,
