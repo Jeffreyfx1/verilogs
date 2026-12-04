@@ -304,6 +304,35 @@ function result(doc: Data, userId: string | null, draft: Draft | null, error: st
 const LIGHT = new Set(["login", "register", "logout", "resetPassword", "completeGoogle"]);
 
 let lightSyncedAt = 0;
+let depositSweepAt = 0;
+
+async function sweepPaystackDeposits() {
+  if (Date.now() - depositSweepAt < 60_000) return;
+  depositSweepAt = Date.now();
+  const { recoverUncreditedDeposits, logDepositAction, verifyPaystack } = await import("@/lib/paystack-deposit.server");
+  const result = await recoverUncreditedDeposits(verifyPaystack);
+  if (!result.credited && !result.heldRefs.length) return;
+  await logDepositAction("system", "open-deposits", `auto ${result.checked} credited ${result.credited} held ${result.held}`, "paystack.recover");
+  if (!result.heldRefs.length) return;
+  const sql = await getSql();
+  const since = new Date(Date.now() - 6 * 60 * 60 * 1000).toISOString();
+  const recent = await sql.query<{ id: string }>(
+    "select id from shop_admin_log where action = 'paystack.alert' and created_at > $1 limit 1",
+    [since],
+  );
+  if (recent[0]) return;
+  await logDepositAction("system", result.heldRefs[0], `held ${result.heldRefs.length}`, "paystack.alert");
+  const doc = await loadLight();
+  const admins = doc.users.filter((user) => user.role === "admin").map((user) => user.id);
+  if (!admins.length) return;
+  const sample = result.heldRefs.slice(0, 5).join(", ");
+  await deliverSupportNotes(admins.map((userId) => ({
+    userId,
+    title: "Paystack payment still uncredited",
+    body: `${result.heldRefs.length} verified payment${result.heldRefs.length === 1 ? " is" : "s are"} still not in a wallet. ${sample}`,
+    href: "/admin/deposits",
+  })));
+}
 export async function currentShop(): Promise<ApplyResult> {
   let doc = await loadLight();
   if (Date.now() - lightSyncedAt > 120000) {
@@ -334,6 +363,11 @@ export async function currentShop(): Promise<ApplyResult> {
     }
   } catch (err) {
     console.error("purchase reconcile skipped", err instanceof Error ? err.message : err);
+  }
+  try {
+    await sweepPaystackDeposits();
+  } catch (err) {
+    console.error("paystack recover skipped", err instanceof Error ? err.message : err);
   }
   const session = await readSession();
   return result(doc, session.userId, session.draft, null);
@@ -1636,16 +1670,11 @@ export async function adminReconcileDeposit(reference: string, mode: "check" | "
 
 export async function adminRecheckDeposits() {
   const admin = await adminContext();
-  if (!admin) return { error: "Only an admin can do that.", checked: 0, credited: 0 };
-  const { listOpenDepositReferences, logDepositAction } = await import("@/lib/paystack-deposit.server");
-  const refs = await listOpenDepositReferences();
-  let credited = 0;
-  for (const reference of refs) {
-    const applied = await creditPaystack(reference);
-    if (!applied.error) credited += 1;
-  }
-  await logDepositAction(admin.userId, "open-deposits", `recheck ${refs.length} credited ${credited}`);
-  return { error: null as string | null, checked: refs.length, credited };
+  if (!admin) return { error: "Only an admin can do that.", checked: 0, credited: 0, held: 0 };
+  const { recoverUncreditedDeposits, logDepositAction, verifyPaystack } = await import("@/lib/paystack-deposit.server");
+  const result = await recoverUncreditedDeposits(verifyPaystack);
+  await logDepositAction(admin.userId, "open-deposits", `recheck ${result.checked} credited ${result.credited} held ${result.held}`, "paystack.recover");
+  return { error: null as string | null, checked: result.checked, credited: result.credited, held: result.held };
 }
 
 export async function creditFromWebhook(raw: string, signature: string | null) {
@@ -1695,7 +1724,7 @@ export async function creditFromWebhook(raw: string, signature: string | null) {
   let logged: "ok" | "failed" = "failed";
   try {
     const applied = await applyVerifiedPaystack(checked.verified, {});
-    recorded = applied.settled.status === "credited" || applied.settled.status === "failed" || applied.settled.status === "awaiting" || applied.settled.status === "needs_reconciliation";
+    recorded = applied.settled.status === "credited" || applied.settled.status === "failed";
     logged = applied.settled.status === "credited" ? "ok" : "failed";
   } catch (err) {
     console.error("Paystack credit failed", err instanceof Error ? err.message : err);

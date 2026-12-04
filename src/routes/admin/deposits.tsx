@@ -18,6 +18,7 @@ type Row = {
   paystackAmount: number;
   detail: string;
   manualRef: string;
+  ledgerRef: string;
   productId: string;
   paidAt: string;
   updatedAt: string;
@@ -41,8 +42,23 @@ function purchaseLabel(status: string, orderId: string) {
   return status || "No purchase";
 }
 
+type Summary = {
+  uncredited: number;
+  pending: number;
+  awaitingCredit: number;
+  linkedManual: number;
+  failed: number;
+  webhookFailures: number;
+  duplicateEvents: number;
+  ledgerMismatches: number;
+  lastRecovery: string;
+};
+
+const emptySummary: Summary = { uncredited: 0, pending: 0, awaitingCredit: 0, linkedManual: 0, failed: 0, webhookFailures: 0, duplicateEvents: 0, ledgerMismatches: 0, lastRecovery: "" };
+
 function DepositsPage() {
   const [rows, setRows] = useState<Row[]>([]);
+  const [summary, setSummary] = useState<Summary>(emptySummary);
   const [reference, setReference] = useState("");
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState("");
@@ -50,6 +66,7 @@ function DepositsPage() {
     depositDesk().then((res) => {
       if (res.error) toast.error(res.error);
       setRows(Array.isArray(res.rows) ? res.rows as Row[] : []);
+      setSummary(res.summary || emptySummary);
     }).catch(() => toast.error("Could not load deposits."));
   };
   useEffect(() => { load(); }, []);
@@ -75,7 +92,7 @@ function DepositsPage() {
     recheckDeposits()
       .then((res) => {
         if (res.error) toast.error(res.error);
-        else toast.success(`Checked ${res.checked}. Credited ${res.credited}.`);
+        else toast.success(`Checked ${res.checked}. Credited ${res.credited}. Still held ${res.held}.`);
         load();
       })
       .catch(() => toast.error("Could not re-check open payments."))
@@ -99,24 +116,40 @@ function DepositsPage() {
         <input className={`${inputClass} mt-1`} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Why this credit is being applied" />
       </section>
       {mismatched.length ? <p className="text-sm font-bold text-danger">{mismatched.length} customer {mismatched.length === 1 ? "balance does" : "balances do"} not match the ledger. Nothing was changed automatically.</p> : null}
+      <section className="rounded-card border border-line bg-card p-4 text-xs text-muted shadow-card">
+        <p className="text-sm font-bold text-ink">What still needs attention</p>
+        <dl className="mt-2 grid gap-1 sm:grid-cols-2">
+          <div>Uncredited successes: <span className="font-bold text-ink">{summary.uncredited}</span></div>
+          <div>Pending payment: <span className="font-bold text-ink">{summary.pending}</span></div>
+          <div>Successful — awaiting wallet credit: <span className="font-bold text-ink">{summary.awaitingCredit}</span></div>
+          <div>Failed: <span className="font-bold text-ink">{summary.failed}</span></div>
+          <div>Webhook failures: <span className="font-bold text-ink">{summary.webhookFailures}</span></div>
+          <div>Duplicate webhook events: <span className="font-bold text-ink">{summary.duplicateEvents}</span></div>
+          <div>Ledger mismatches: <span className="font-bold text-ink">{summary.ledgerMismatches}. Not changed.</span></div>
+          <div>Manual links kept: <span className="font-bold text-ink">{summary.linkedManual}. Not added again.</span></div>
+        </dl>
+        <p className="mt-2">Last automatic recovery: {summary.lastRecovery || "None yet"}</p>
+      </section>
       <div className="space-y-3">
         {rows.map((row) => {
           const open = row.status !== "credited" && row.status !== "failed";
           const verified = row.paystackStatus === "success";
+          const uncredited = verified && row.status === "needs_reconciliation" && !row.ledgerRef && !row.manualRef;
+          const reconciliation = row.status === "needs_reconciliation" ? "Verification required" : row.status === "pending_credit" ? "Reconciliation in progress" : row.status === "credited" ? "Settled" : row.status === "failed" ? "Failed" : "Pending";
           return (
-            <article key={row.reference} className="rounded-card border border-line bg-card p-4 text-sm shadow-card">
+            <article key={row.reference} className={`rounded-card border bg-card p-4 text-sm shadow-card ${uncredited ? "border-danger" : "border-line"}`}>
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div>
                   <p className="font-extrabold">{row.email || "Unknown customer"}</p>
                   <p className="mt-1 text-xs text-muted">{row.reference}</p>
                 </div>
-                <p className="font-extrabold">{naira(row.credit || row.paystackAmount)}</p>
+                <p className="font-extrabold">{naira(row.credit || row.paystackAmount)} <span className="text-xs font-bold text-muted">NGN</span></p>
               </div>
               <dl className="mt-3 grid gap-1 text-xs text-muted sm:grid-cols-2">
                 <div>Payment status: <span className="font-bold text-ink">{row.paystackStatus || "not verified"}</span></div>
                 <div>Wallet credit: <span className="font-bold text-ink">{DEPOSIT_LABEL[row.status] || row.status}</span></div>
                 <div>Purchase: <span className="font-bold text-ink">{purchaseLabel(row.purchaseStatus, row.orderId)}</span></div>
-                <div>Reconciliation: <span className="font-bold text-ink">{row.status === "needs_reconciliation" ? "Needs review" : row.status === "credited" ? "Settled" : "Open"}</span></div>
+                <div>Reconciliation: <span className="font-bold text-ink">{reconciliation}</span></div>
                 <div>Last webhook: <span className="font-bold text-ink">{row.webhookAt ? `${row.webhookStatus || "received"} · ${when(row.webhookAt)}` : "None recorded"}</span></div>
                 <div>Ledger: <span className={`font-bold ${row.ledgerAgrees ? "text-ink" : "text-danger"}`}>{row.ledgerAgrees ? "Agrees" : `${naira(row.balance)} wallet, ${naira(row.ledgerTotal)} ledger`}</span></div>
               </dl>

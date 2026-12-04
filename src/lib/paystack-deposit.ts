@@ -1,18 +1,18 @@
 /** Paystack wallet credit rules. No network and no database. */
 
 export const DEPOSIT_LABEL = {
-  awaiting: "Awaiting payment confirmation",
-  pending_credit: "Payment confirmed but credit pending",
-  credited: "Successful and credited",
-  failed: "Failed payment",
-  needs_reconciliation: "Requires reconciliation",
+  awaiting: "Pending payment",
+  pending_credit: "Successful — awaiting wallet credit",
+  credited: "Credited",
+  failed: "Failed",
+  needs_reconciliation: "Verification required",
 } as const;
 
 export type DepositStatus = keyof typeof DEPOSIT_LABEL;
 
 export type PaystackMeta = { userId: string; credit: number; productId: string };
 
-export type LedgerHit = { ref: string; amount: number; kind: string; createdAt: string };
+export type LedgerHit = { ref: string; amount: number; kind: string; createdAt: string; note?: string };
 
 export type DepositDecision =
   | { action: "already"; ledgerRef: string }
@@ -20,10 +20,45 @@ export type DepositDecision =
   | { action: "credit" }
   | { action: "reconcile"; reason: string };
 
-const MANUAL_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
-const MANUAL_SKEW_MS = 10 * 60 * 1000;
-const MANUAL_NEAR_MS = 14 * 24 * 60 * 60 * 1000;
+/** A manual ledger row counts only when its note or ref names this exact reference, not a longer one. */
+function namesThisReference(text: string, reference: string) {
+  const needle = reference.toLowerCase();
+  if (needle.length < 6) return false;
+  const hay = text.toLowerCase();
+  let from = 0;
+  while (from <= hay.length - needle.length) {
+    const at = hay.indexOf(needle, from);
+    if (at < 0) return false;
+    const before = at > 0 ? hay.charCodeAt(at - 1) : 0;
+    const after = at + needle.length < hay.length ? hay.charCodeAt(at + needle.length) : 0;
+    const word = (code: number) => (code >= 48 && code <= 57) || (code >= 97 && code <= 122);
+    if (!word(before) && !word(after)) return true;
+    from = at + 1;
+  }
+  return false;
+}
 
+/** A verified reference is credited unless this exact reference is already in the ledger, or a manual entry names it. Other top-ups never block it. */
+export function decideDeposit(input: {
+  reference: string;
+  amount: number;
+  paidAt: string;
+  ledger: LedgerHit[];
+  force?: boolean;
+  linkedManualRef?: string;
+}): DepositDecision {
+  const reference = String(input.reference || "").trim();
+  const payRef = reference ? `paystack:${reference}` : "";
+  if (payRef && input.ledger.some((row) => row.ref === payRef)) return { action: "already", ledgerRef: payRef };
+  const named = reference
+    ? input.ledger.find((row) => row.kind === "topup" && row.ref.startsWith("adjust:") && namesThisReference(`${row.note || ""} ${row.ref}`, reference))
+    : undefined;
+  if (!input.force && input.linkedManualRef) return { action: "link_manual", manualRef: input.linkedManualRef };
+  if (!input.force && named) return { action: "link_manual", manualRef: named.ref };
+  void input.amount;
+  void input.paidAt;
+  return { action: "credit" };
+}
 export function readPaystackMeta(metadata: unknown): PaystackMeta {
   let bag: Record<string, unknown> = {};
   if (typeof metadata === "string") {
@@ -93,38 +128,6 @@ export function resolveDepositAccount(input: {
   if (email && byEmail.length === 1) return { userId: byEmail[0].id };
   if (byEmail.length > 1) return { error: "More than one account uses the Paystack email." };
   return { error: "Payment is missing the account it belongs to." };
-}
-
-export function decideDeposit(input: {
-  reference: string;
-  amount: number;
-  paidAt: string;
-  ledger: LedgerHit[];
-  force?: boolean;
-}): DepositDecision {
-  const payRef = `paystack:${input.reference}`;
-  if (input.ledger.some((row) => row.ref === payRef)) return { action: "already", ledgerRef: payRef };
-  if (input.force) return { action: "credit" };
-  const paid = Date.parse(input.paidAt);
-  if (!Number.isFinite(paid)) return { action: "reconcile", reason: "Paystack did not say when the payment was made, so a manual credit was not assumed." };
-  const from = paid - MANUAL_SKEW_MS;
-  const until = paid + MANUAL_WINDOW_MS;
-  const manual = input.ledger.filter((row) => {
-    if (row.kind !== "topup" || !row.ref.startsWith("adjust:")) return false;
-    if (Math.round(row.amount) !== Math.round(input.amount)) return false;
-    const at = Date.parse(row.createdAt);
-    return Number.isFinite(at) && at >= from && at <= until;
-  });
-  if (manual.length === 1) return { action: "link_manual", manualRef: manual[0].ref };
-  if (manual.length > 1) return { action: "reconcile", reason: "More than one manual wallet credit matches this payment." };
-  const near = input.ledger.filter((row) => {
-    if (row.kind !== "topup" || !row.ref.startsWith("adjust:")) return false;
-    if (Math.round(row.amount) === Math.round(input.amount) || Math.round(row.amount) <= 0) return false;
-    const at = Date.parse(row.createdAt);
-    return Number.isFinite(at) && at >= from && at <= paid + MANUAL_NEAR_MS;
-  });
-  if (near.length > 0) return { action: "reconcile", reason: "A manual wallet credit near this payment does not match the Paystack amount, so nothing was added." };
-  return { action: "credit" };
 }
 
 /** HTTP 200 only after a charge.success is recorded, or the event is not a charge we must credit. A pending or unreachable verify is not acknowledged, so Paystack retries. */

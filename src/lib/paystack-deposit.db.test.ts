@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { getSql } from "@/lib/db";
-import { customerCounts, listDeposits, logDepositAction, recordDepositIntent, settlePaystackDeposit, type VerifiedPaystack } from "@/lib/paystack-deposit.server";
+import { customerCounts, depositExceptionSummary, listDeposits, logDepositAction, recordDepositIntent, recoverUncreditedDeposits, searchCustomerDirectory, settlePaystackDeposit, type VerifiedPaystack } from "@/lib/paystack-deposit.server";
 import { creditBalance } from "@/lib/shop-wallet.server";
 
 function verified(patch: Partial<VerifiedPaystack> & Pick<VerifiedPaystack, "reference" | "metadataUserId" | "email">): VerifiedPaystack {
@@ -41,62 +41,66 @@ test("a verified ₦4,000 deposit is credited once and a replay does not add it 
   assert.equal(Number(balance[0]?.balance), 4000);
 });
 
-test("an existing manual ₦4,000 credit is kept and Paystack is not applied again", async () => {
-  await seedUsers([{ id: "usr_ada", email: "ada@example.com", role: "customer", createdAt: "2026-10-02T00:00:00.000Z" }]);
+test("an unrelated manual credit does not block a new Paystack reference", async () => {
+  await seedUsers([{ id: "usr_ada", email: "ada@example.com", role: "customer", createdAt: "2026-10-02T00:00:00.000Z", name: "Ada Lovelace" } as { id: string; email: string; role: string; createdAt: string }]);
   const sql = await getSql();
   await sql.query("insert into shop_balances (user_id, balance) values ('usr_ada', 4000) on conflict (user_id) do update set balance = 4000", []);
   await sql.query(
     "insert into shop_ledger (id, user_id, kind, amount, balance_after, note, ref, created_at) values ('led_ada', 'usr_ada', 'topup', 4000, 4000, 'Admin adjustment', 'adjust:txn_manual', '2026-11-27T10:00:00.000Z') on conflict (id) do nothing",
     [],
   );
-  const linked = await settlePaystackDeposit({
+  const credited = await settlePaystackDeposit({
     verified: verified({ reference: "vl_hist4000", metadataUserId: "", email: "ada@example.com", metadataCredit: 0 }),
   });
-  assert.equal(linked.status, "credited");
-  assert.equal(linked.applied, false);
-  assert.equal(linked.manualRef, "adjust:txn_manual");
-  assert.equal(linked.balance, 4000);
-  const forced = await settlePaystackDeposit({
+  assert.equal(credited.status, "credited");
+  assert.equal(credited.applied, true);
+  assert.equal(credited.balance, 8000);
+  const again = await settlePaystackDeposit({
     verified: verified({ reference: "vl_hist4000", metadataUserId: "", email: "ada@example.com" }),
     force: true,
   });
-  assert.equal(forced.applied, false);
-  assert.equal(forced.balance, 4000);
+  assert.equal(again.applied, false);
+  assert.equal(again.balance, 8000);
   const rows = await sql.query<{ balance: number }>("select balance from shop_balances where user_id = 'usr_ada'");
   const credits = await sql.query<{ ref: string }>("select ref from shop_ledger where user_id = 'usr_ada' and ref like 'paystack:%'");
-  assert.equal(Number(rows[0]?.balance), 4000);
-  assert.equal(credits.length, 0);
+  assert.equal(Number(rows[0]?.balance), 8000);
+  assert.deepEqual(credits.map((row) => row.ref), ["paystack:vl_hist4000"]);
 });
 
-test("two manual credits or a missing payment time are left for reconciliation", async () => {
-  await seedUsers([{ id: "usr_two", email: "two@example.com", role: "customer", createdAt: "2026-11-01T00:00:00.000Z" }]);
+test("a manual entry that names the reference is kept, and a second reference still credits", async () => {
+  await seedUsers([{ id: "usr_two", email: "two@example.com", name: "Two Customer", role: "customer", createdAt: "2026-11-01T00:00:00.000Z" } as { id: string; email: string; role: string; createdAt: string }]);
   const sql = await getSql();
   await sql.query("insert into shop_balances (user_id, balance) values ('usr_two', 8000) on conflict (user_id) do update set balance = 8000", []);
   await sql.query(
     `insert into shop_ledger (id, user_id, kind, amount, balance_after, note, ref, created_at) values
-      ('led_two_a', 'usr_two', 'topup', 4000, 4000, 'Admin adjustment', 'adjust:txn_a', '2026-11-27T10:00:00.000Z'),
+      ('led_two_a', 'usr_two', 'topup', 4000, 4000, 'Admin adjustment for vl_named', 'adjust:txn_a', '2026-11-27T10:00:00.000Z'),
       ('led_two_b', 'usr_two', 'topup', 4000, 8000, 'Admin adjustment', 'adjust:txn_b', '2026-11-27T11:00:00.000Z')
      on conflict (id) do nothing`,
     [],
   );
-  const ambiguous = await settlePaystackDeposit({
-    verified: verified({ reference: "vl_two", metadataUserId: "usr_two", email: "two@example.com" }),
+  const named = await settlePaystackDeposit({
+    verified: verified({ reference: "vl_named", metadataUserId: "usr_two", email: "two@example.com", paidAt: "" }),
   });
-  assert.equal(ambiguous.status, "needs_reconciliation");
-  assert.equal(ambiguous.applied, false);
-  const undated = await settlePaystackDeposit({
-    verified: verified({ reference: "vl_undated", metadataUserId: "usr_two", email: "two@example.com", paidAt: "" }),
+  assert.equal(named.status, "credited");
+  assert.equal(named.applied, false);
+  assert.equal(named.manualRef, "adjust:txn_a");
+  const other = await settlePaystackDeposit({
+    verified: verified({ reference: "vl_otherpay", metadataUserId: "usr_two", email: "two@example.com", paidAt: "" }),
   });
-  assert.equal(undated.status, "needs_reconciliation");
+  assert.equal(other.applied, true);
+  assert.equal(other.balance, 12000);
   const kept = await settlePaystackDeposit({
-    verified: verified({ reference: "vl_two", metadataUserId: "usr_two", email: "two@example.com" }),
+    verified: verified({ reference: "vl_keepmanual", metadataUserId: "usr_two", email: "two@example.com" }),
     acceptManual: true,
   });
   assert.equal(kept.status, "credited");
   assert.equal(kept.applied, false);
-  assert.equal(kept.manualRef.startsWith("adjust:txn_"), true);
+  assert.equal(kept.manualRef.startsWith("adjust:"), true);
   const balance = await sql.query<{ balance: number }>("select balance from shop_balances where user_id = 'usr_two'");
-  assert.equal(Number(balance[0]?.balance), 8000);
+  assert.equal(Number(balance[0]?.balance), 12000);
+  const found = await searchCustomerDirectory("TWO@", 1);
+  assert.equal(found.rows.some((row) => row.email === "two@example.com"), true);
+  assert.equal(found.rows.some((row) => "passwordHash" in row), false);
 });
 
 test("a wallet credit still applies when the balance row was missing, and a repeated reference does not", async () => {
@@ -171,20 +175,24 @@ test("two separate ₦2,000 deposits credit once each when the first webhook is 
   assert.equal(shown?.purchaseStatus, "");
 });
 
-test("a verified payment held for review can be credited once by force, and a checkout email mismatch stays on the stored account", async () => {
+test("a missed webhook is recovered once, and a blank payment time still credits", async () => {
   await seedUsers([{ id: "usr_hold", email: "hold@example.com", role: "customer", createdAt: "2026-11-01T00:00:00.000Z" }]);
   await recordDepositIntent({ reference: "vl_hold_2000", userId: "usr_hold", credit: 2000, charge: 2000, productId: "" });
-  const held = await settlePaystackDeposit({
-    verified: verified({ reference: "vl_hold_2000", metadataUserId: "usr_hold", email: "hold@example.com", charged: 2000, metadataCredit: 2000, paidAt: "" }),
-  });
-  assert.equal(held.status, "needs_reconciliation");
-  assert.equal(held.applied, false);
-  const forced = await settlePaystackDeposit({
-    verified: verified({ reference: "vl_hold_2000", metadataUserId: "usr_hold", email: "hold@example.com", charged: 2000, metadataCredit: 2000, paidAt: "" }),
-    force: true,
-  });
-  assert.equal(forced.applied, true);
-  assert.equal(forced.balance, 2000);
+  const sql = await getSql();
+  await sql.query("update shop_deposits set status = 'needs_reconciliation', paystack_status = 'success', detail = 'parked by an older rule' where reference = 'vl_hold_2000'");
+  const before = await depositExceptionSummary();
+  assert.equal(before.uncredited >= 1, true);
+  const open = async (reference: string) => {
+    if (reference !== "vl_hold_2000") return { ok: false as const, state: "pending", message: "still open" };
+    return {
+      ok: true as const,
+      verified: verified({ reference, metadataUserId: "usr_hold", email: "hold@example.com", charged: 2000, metadataCredit: 2000, paidAt: "" }),
+    };
+  };
+  const recovered = await recoverUncreditedDeposits(open);
+  assert.equal(recovered.credited, 1);
+  const replay = await recoverUncreditedDeposits(open);
+  assert.equal(replay.credited, 0);
   const again = await settlePaystackDeposit({
     verified: verified({ reference: "vl_hold_2000", metadataUserId: "usr_hold", email: "hold@example.com", charged: 2000, metadataCredit: 2000, paidAt: "2026-12-02T07:38:00.000Z" }),
     force: true,
@@ -198,8 +206,13 @@ test("a verified payment held for review can be credited once by force, and a ch
   assert.equal(mismatched.applied, true);
   assert.equal(mismatched.userId, "usr_hold");
   assert.equal(mismatched.balance, 4000);
-  const sql = await getSql();
   const ledger = await sql.query<{ amount: number }>("select amount from shop_ledger where user_id = 'usr_hold'");
   const balance = await sql.query<{ balance: number }>("select balance from shop_balances where user_id = 'usr_hold'");
   assert.equal(Number(balance[0]?.balance), ledger.reduce((total, row) => total + Number(row.amount), 0));
+  const pending = await settlePaystackDeposit({
+    verified: verified({ reference: "vl_hold_wait", metadataUserId: "usr_hold", email: "hold@example.com", status: "pending", charged: 2000, metadataCredit: 2000 }),
+  });
+  assert.equal(pending.status, "awaiting");
+  assert.equal(pending.applied, false);
+  assert.equal(Number((await sql.query<{ balance: number }>("select balance from shop_balances where user_id = 'usr_hold'"))[0]?.balance), 4000);
 });

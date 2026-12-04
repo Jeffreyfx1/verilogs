@@ -186,12 +186,40 @@ export const adminCustomerCounts = createServerFn({ method: "GET" }).handler(asy
   return customerCounts();
 });
 
+export const searchCustomers = createServerFn({ method: "POST" })
+  .validator((input: { query?: string; page?: number }) => ({
+    query: String(input?.query || "").slice(0, 80),
+    page: Math.max(1, Math.min(50, Math.round(Number(input?.page) || 1))),
+  }))
+  .handler(async ({ data }) => {
+    const { adminContext } = await core();
+    const admin = await adminContext();
+    const empty = { error: "Only an admin can do that.", total: 0, page: 1, pages: 1, rows: [] as { id: string; name: string; email: string; phone: string; role: string; google: boolean; balance: number }[] };
+    if (!admin) return empty;
+    const { searchCustomerDirectory } = await import("@/lib/paystack-deposit.server");
+    const found = await searchCustomerDirectory(data.query, data.page);
+    return { error: null as string | null, ...found };
+  });
+
+const emptyDepositSummary = {
+  uncredited: 0,
+  pending: 0,
+  awaitingCredit: 0,
+  linkedManual: 0,
+  failed: 0,
+  webhookFailures: 0,
+  duplicateEvents: 0,
+  ledgerMismatches: 0,
+  lastRecovery: "",
+};
+
 export const depositDesk = createServerFn({ method: "GET" }).handler(async () => {
   const { adminContext } = await core();
   const admin = await adminContext();
-  if (!admin) return { error: "Only an admin can do that.", rows: [] as Awaited<ReturnType<typeof import("@/lib/paystack-deposit.server").listDeposits>> };
-  const { listDeposits } = await import("@/lib/paystack-deposit.server");
-  return { error: null as string | null, rows: await listDeposits() };
+  if (!admin) return { error: "Only an admin can do that.", rows: [] as Awaited<ReturnType<typeof import("@/lib/paystack-deposit.server").listDeposits>>, summary: emptyDepositSummary };
+  const { listDeposits, depositExceptionSummary } = await import("@/lib/paystack-deposit.server");
+  const [rows, summary] = await Promise.all([listDeposits(), depositExceptionSummary()]);
+  return { error: null as string | null, rows, summary };
 });
 
 export const reconcileDeposit = createServerFn({ method: "POST" })

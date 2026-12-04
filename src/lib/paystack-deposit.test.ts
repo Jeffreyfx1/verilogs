@@ -55,17 +55,28 @@ test("the account comes from the stored deposit, then metadata, then one matchin
   assert.equal("error" in resolveDepositAccount({ metadataUserId: "", customerEmail: "missing@example.com", storedUserId: "", users }), true);
 });
 
-test("one manual ₦4,000 credit is linked and is not credited again", () => {
-  const ledger = [{ ref: "adjust:txn_manual", amount: 4000, kind: "topup", createdAt: "2026-11-27T10:00:00.000Z" }];
-  const once = decideDeposit({ reference: "vl_hist", amount: 4000, paidAt: paid, ledger });
-  assert.deepEqual(once, { action: "link_manual", manualRef: "adjust:txn_manual" });
-  const twice = decideDeposit({
+test("an unrelated manual credit does not swallow a new Paystack reference", () => {
+  const ledger = [{ ref: "adjust:txn_manual", amount: 4000, kind: "topup", createdAt: "2026-11-27T10:00:00.000Z", note: "Admin adjustment" }];
+  const fresh = decideDeposit({ reference: "vl_hist", amount: 4000, paidAt: paid, ledger });
+  assert.deepEqual(fresh, { action: "credit" });
+  const named = decideDeposit({
     reference: "vl_hist",
     amount: 4000,
     paidAt: paid,
-    ledger: [...ledger, { ref: "adjust:txn_again", amount: 4000, kind: "topup", createdAt: "2026-11-27T11:00:00.000Z" }],
+    ledger: [{ ref: "adjust:txn_manual", amount: 4000, kind: "topup", createdAt: paid, note: "Manual credit for vl_hist" }],
   });
-  assert.equal(twice.action, "reconcile");
+  assert.deepEqual(named, { action: "link_manual", manualRef: "adjust:txn_manual" });
+  const longer = decideDeposit({
+    reference: "vl_hist",
+    amount: 4000,
+    paidAt: paid,
+    ledger: [{ ref: "adjust:txn_manual", amount: 4000, kind: "topup", createdAt: paid, note: "Manual credit for vl_hist4000" }],
+  });
+  assert.deepEqual(longer, { action: "credit" });
+  const linked = decideDeposit({ reference: "vl_hist", amount: 4000, paidAt: "", ledger, linkedManualRef: "adjust:txn_manual" });
+  assert.deepEqual(linked, { action: "link_manual", manualRef: "adjust:txn_manual" });
+  const forced = decideDeposit({ reference: "vl_other", amount: 4000, paidAt: "", ledger, force: true, linkedManualRef: "adjust:txn_manual" });
+  assert.deepEqual(forced, { action: "credit" });
   const paystack = decideDeposit({
     reference: "vl_hist",
     amount: 4000,
@@ -74,17 +85,13 @@ test("one manual ₦4,000 credit is linked and is not credited again", () => {
     force: true,
   });
   assert.deepEqual(paystack, { action: "already", ledgerRef: "paystack:vl_hist" });
-  const missingTime = decideDeposit({ reference: "vl_hist", amount: 4000, paidAt: "", ledger });
-  assert.equal(missingTime.action, "reconcile");
   const different = decideDeposit({
-    reference: "vl_hist",
-    amount: 4000,
+    reference: "vl_new",
+    amount: 2000,
     paidAt: paid,
     ledger: [{ ref: "adjust:txn_other", amount: 3500, kind: "topup", createdAt: "2026-11-27T10:00:00.000Z" }],
   });
-  assert.equal(different.action, "reconcile");
-  const fresh = decideDeposit({ reference: "vl_new", amount: 4000, paidAt: paid, ledger: [] });
-  assert.deepEqual(fresh, { action: "credit" });
+  assert.deepEqual(different, { action: "credit" });
 });
 
 test("a successful charge is not acknowledged until it is recorded", () => {

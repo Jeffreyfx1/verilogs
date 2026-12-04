@@ -158,17 +158,21 @@ export async function settlePaystackDeposit(input: { verified: VerifiedPaystack;
   const existingRows = await sql.query<DepositRow>("select * from shop_deposits where reference = $1", [reference]);
   const existing = existingRows[0];
   if (existing?.status === "credited") {
-    const balanceRows = await sql.query<{ balance: number }>("select balance from shop_balances where user_id = $1", [existing.user_id]);
-    return {
-      status: "credited" as DepositStatus,
-      userId: existing.user_id,
-      amount: Number(existing.credit) || 0,
-      applied: false,
-      manualRef: existing.manual_ref || "",
-      productId: existing.product_id || "",
-      balance: Number(balanceRows[0]?.balance) || 0,
-      error: "",
-    };
+    const payRef = `paystack:${reference}`;
+    const prior = await sql.query<{ ref: string }>("select ref from shop_ledger where ref = $1", [payRef]);
+    if (!input.force || prior[0]) {
+      const balanceRows = await sql.query<{ balance: number }>("select balance from shop_balances where user_id = $1", [existing.user_id]);
+      return {
+        status: "credited" as DepositStatus,
+        userId: existing.user_id,
+        amount: Number(existing.credit) || 0,
+        applied: false,
+        manualRef: existing.manual_ref || "",
+        productId: existing.product_id || "",
+        balance: Number(balanceRows[0]?.balance) || 0,
+        error: "",
+      };
+    }
   }
   if (verified.status !== "success") {
     const status: DepositStatus = verified.status === "failed" ? "failed" : "awaiting";
@@ -266,11 +270,11 @@ export async function settlePaystackDeposit(input: { verified: VerifiedPaystack;
     detail: noted("Paystack confirmed the payment. Wallet credit is in progress."),
     paidAt: verified.paidAt,
   });
-  const ledger = await sql.query<{ ref: string; amount: number; kind: string; created_at: string | Date }>(
-    "select ref, amount, kind, created_at from shop_ledger where user_id = $1 and ref <> ''",
+  const ledger = await sql.query<{ ref: string; amount: number; kind: string; created_at: string | Date; note: string }>(
+    "select ref, amount, kind, created_at, note from shop_ledger where user_id = $1 and ref <> ''",
     [resolved.userId],
   );
-  const hits: LedgerHit[] = ledger.map((row) => ({ ref: row.ref, amount: Number(row.amount) || 0, kind: row.kind, createdAt: stamp(row.created_at) }));
+  const hits: LedgerHit[] = ledger.map((row) => ({ ref: row.ref, amount: Number(row.amount) || 0, kind: row.kind, createdAt: stamp(row.created_at), note: row.note || "" }));
   if (input.acceptManual) {
     const payRef = `paystack:${reference}`;
     if (hits.some((row) => row.ref === payRef)) {
@@ -300,7 +304,14 @@ export async function settlePaystackDeposit(input: { verified: VerifiedPaystack;
     const balanceRows = await sql.query<{ balance: number }>("select balance from shop_balances where user_id = $1", [resolved.userId]);
     return { status: "credited" as DepositStatus, userId: resolved.userId, amount, applied: false, manualRef: manual[0].ref, productId, balance: Number(balanceRows[0]?.balance) || 0, error: "" };
   }
-  const decision = decideDeposit({ reference, amount, paidAt: verified.paidAt, ledger: hits, force: input.force });
+  const decision = decideDeposit({
+    reference,
+    amount,
+    paidAt: verified.paidAt,
+    ledger: hits,
+    force: input.force,
+    linkedManualRef: input.force ? "" : (existing?.manual_ref || ""),
+  });
   if (decision.action === "reconcile") {
     await saveDeposit({
       reference, userId: resolved.userId, credit: amount, charge: verified.charged, productId,
@@ -392,11 +403,60 @@ export async function verifyPaystack(reference: string): Promise<{ ok: true; ver
 }
 
 export async function listOpenDepositReferences() {
+  return listRecoverableDepositReferences();
+}
+
+export async function listRecoverableDepositReferences() {
   const sql = await getSql();
   const rows = await sql.query<{ reference: string }>(
-    "select reference from shop_deposits where status in ('awaiting', 'pending_credit') order by updated_at asc limit 20",
+    `select reference from shop_deposits
+     where status in ('awaiting', 'pending_credit')
+        or (status = 'needs_reconciliation' and manual_ref = '' and ledger_ref = '')
+     order by updated_at asc
+     limit 20`,
   );
   return rows.map((row) => row.reference);
+}
+
+export async function recoverUncreditedDeposits(verify: (reference: string) => Promise<{ ok: true; verified: VerifiedPaystack } | { ok: false; state: string; message: string }>) {
+  const refs = await listRecoverableDepositReferences();
+  let credited = 0;
+  let held = 0;
+  const heldRefs: string[] = [];
+  for (const reference of refs) {
+    let checked: { ok: true; verified: VerifiedPaystack } | { ok: false; state: string; message: string };
+    try {
+      checked = await verify(reference);
+    } catch {
+      continue;
+    }
+    if (!checked.ok) {
+      if (checked.state === "failed") {
+        await settlePaystackDeposit({
+          verified: {
+            reference,
+            status: "failed",
+            charged: 0,
+            currency: "NGN",
+            email: "",
+            paidAt: "",
+            metadataUserId: "",
+            metadataCredit: 0,
+            productId: "",
+          },
+        });
+      }
+      continue;
+    }
+    if (checked.verified.status !== "success") continue;
+    const settled = await settlePaystackDeposit({ verified: checked.verified });
+    if (settled.applied) credited += 1;
+    else if (settled.status === "needs_reconciliation") {
+      held += 1;
+      heldRefs.push(reference);
+    }
+  }
+  return { checked: refs.length, credited, held, heldRefs };
 }
 
 export async function listDeposits() {
@@ -451,6 +511,63 @@ export async function listDeposits() {
   });
 }
 
+export async function searchCustomerDirectory(query: string, page: number) {
+  const sql = await getSql();
+  const q = String(query || "").trim().slice(0, 80);
+  const like = `%${q.replace(/[%_\\]/g, "")}%`;
+  const current = Math.max(1, Math.min(50, Math.round(page) || 1));
+  const offset = (current - 1) * 20;
+  const filter = [q ? like : "", offset];
+  const [rows, counted] = await Promise.all([
+    sql.query<{ id: string; name: string; email: string; phone: string; role: string; google: string; balance: number }>(
+      `with people as (
+         select person->>'id' as id,
+                coalesce(person->>'name', '') as name,
+                coalesce(person->>'email', '') as email,
+                coalesce(person->>'phone', '') as phone,
+                coalesce(person->>'role', '') as role,
+                coalesce(person->>'google', '') as google
+         from shop_state,
+              jsonb_array_elements(coalesce(doc::jsonb->'users', '[]'::jsonb)) person
+         where id = 'main'
+           and coalesce(person->>'deleted', '') not in ('true', '1')
+           and ($1 = '' or person->>'name' ilike $1 or person->>'email' ilike $1)
+       )
+       select people.id, people.name, people.email, people.phone, people.role, people.google,
+              coalesce(b.balance, 0)::int as balance
+       from people
+       left join shop_balances b on b.user_id = people.id
+       order by lower(people.name), lower(people.email)
+       limit 20 offset $2`,
+      filter,
+    ),
+    sql.query<{ total: number }>(
+      `select count(*)::int as total
+       from shop_state,
+            jsonb_array_elements(coalesce(doc::jsonb->'users', '[]'::jsonb)) person
+       where id = 'main'
+         and coalesce(person->>'deleted', '') not in ('true', '1')
+         and ($1 = '' or person->>'name' ilike $1 or person->>'email' ilike $1)`,
+      [q ? like : ""],
+    ),
+  ]);
+  const total = Number(counted[0]?.total) || 0;
+  return {
+    total,
+    page: current,
+    pages: Math.max(1, Math.ceil(total / 20)),
+    rows: rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      email: row.email,
+      phone: row.phone,
+      role: row.role,
+      google: row.google === "true" || row.google === "1",
+      balance: Number(row.balance) || 0,
+    })),
+  };
+}
+
 export async function customerCounts(now = new Date()) {
   const window = lagosWindow(now);
   const sql = await getSql();
@@ -479,10 +596,50 @@ export async function customerCounts(now = new Date()) {
   };
 }
 
-export async function logDepositAction(adminId: string, reference: string, detail: string) {
+export async function logDepositAction(adminId: string, reference: string, detail: string, action = "paystack.reconcile") {
   const sql = await getSql();
   await sql.query(
     "insert into shop_admin_log (id, admin_id, action, target, created_at) values ($1, $2, $3, $4, $5)",
-    [uid("log"), adminId, "paystack.reconcile", `${reference} ${detail}`.slice(0, 180), new Date().toISOString()],
+    [uid("log"), adminId, action.slice(0, 40), `${reference} ${detail}`.slice(0, 180), new Date().toISOString()],
   );
+}
+
+export async function depositExceptionSummary() {
+  const sql = await getSql();
+  const rows = await sql.query<{ uncredited: number; pending: number; awaiting_credit: number; linked_manual: number; failed: number }>(
+    `select
+       count(*) filter (where status = 'needs_reconciliation' and paystack_status = 'success' and ledger_ref = '' and manual_ref = '')::int as uncredited,
+       count(*) filter (where status = 'awaiting')::int as pending,
+       count(*) filter (where status = 'pending_credit')::int as awaiting_credit,
+       count(*) filter (where status = 'credited' and manual_ref <> '' and ledger_ref = '')::int as linked_manual,
+       count(*) filter (where status = 'failed')::int as failed
+     from shop_deposits`,
+  );
+  const hooks = await sql.query<{ failures: number; duplicates: number }>(
+    `select
+       count(*) filter (where status in ('rejected', 'failed'))::int as failures,
+       coalesce(sum(duplicates), 0)::int as duplicates
+     from shop_webhook_events
+     where provider = 'paystack'`,
+  );
+  const mismatch = await sql.query<{ n: number }>(
+    `select count(*)::int as n from shop_balances b
+     left join (select user_id, coalesce(sum(amount), 0)::int as total from shop_ledger group by user_id) l on l.user_id = b.user_id
+     where b.balance <> coalesce(l.total, 0)`,
+  );
+  const last = await sql.query<{ target: string; created_at: string | Date }>(
+    "select target, created_at from shop_admin_log where action = 'paystack.recover' order by created_at desc limit 1",
+  );
+  const row = rows[0];
+  return {
+    uncredited: Number(row?.uncredited) || 0,
+    pending: Number(row?.pending) || 0,
+    awaitingCredit: Number(row?.awaiting_credit) || 0,
+    linkedManual: Number(row?.linked_manual) || 0,
+    failed: Number(row?.failed) || 0,
+    webhookFailures: Number(hooks[0]?.failures) || 0,
+    duplicateEvents: Number(hooks[0]?.duplicates) || 0,
+    ledgerMismatches: Number(mismatch[0]?.n) || 0,
+    lastRecovery: last[0] ? `${stamp(last[0].created_at)} · ${last[0].target}` : "",
+  };
 }
