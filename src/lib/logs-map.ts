@@ -182,7 +182,7 @@ export function inheritLogos<T extends { imageUrl: string; group: string }>(item
   });
 }
 
-function safeDescription(value: string) {
+export function safeDescription(value: string) {
   const text = value.replace(/\s+/g, " ").trim().slice(0, 2000);
   if (!text) return "";
   const labels = formatLabels(text);

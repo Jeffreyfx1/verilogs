@@ -2,6 +2,7 @@ import { nairaCost, type Product, type Provider } from "@/lib/catalog";
 import { instakingOrderFields, instakingPost, isInstakingHost, readSmmDetail } from "@/lib/instaking";
 import { easternWallToIso } from "@/lib/number-live";
 import { SMM_CLOSED, smmSalesOpen } from "@/lib/purchase-history";
+import { interpretRakibBuy, isRakibHost, rakibBuyBody, readRakibBalance, supplierCanAfford } from "@/lib/rakib";
 
 export type Placement =
   | { ok: true; phone: string; ref: string; waiting: boolean; cost: number; delivery?: string; providerRef?: string; expiresAt?: string }
@@ -204,6 +205,10 @@ export async function placeOnProvider(input: { product: Product; provider: Provi
     return { ok: true, phone, ref: String(json.ident || json.ref || ref), waiting: false, cost };
   }
 
+  if (isRakibHost(host) && (product.category === "logs" || product.category === "vpn")) {
+    return placeRakib(input, cost);
+  }
+
   if (/(^|\.)accszone\.com$/i.test(host) && (product.category === "logs" || product.category === "vpn")) {
     const adId = Number(product.externalId);
     if (!Number.isInteger(adId) || adId <= 0) return { ok: false, error: "This listing has no AccsZone id, so it was not sent." };
@@ -230,4 +235,71 @@ export async function placeOnProvider(input: { product: Product; provider: Provi
   }
 
   return { ok: false, error: "This API is connected for prices, but the buy call is not set yet. The wallet was not charged." };
+}
+
+const RAKIB_UNCONFIRMED = "The supplier did not confirm the order. The wallet was not charged. It is held for reconciliation and was not refunded, because nothing was taken.";
+
+async function placeRakib(input: { product: Product; provider: Provider; apiKey: string; amount: number; clientReference?: string }, cost: number): Promise<Placement> {
+  const productId = String(input.product.externalId || "").trim();
+  if (!productId) return { ok: false, error: "This listing has no supplier id, so it was not sent. The wallet was not charged." };
+  let balanceUrl: URL;
+  let buyUrl: URL;
+  try {
+    const base = input.provider.baseUrl.endsWith("/") ? input.provider.baseUrl : `${input.provider.baseUrl}/`;
+    balanceUrl = new URL("balance", base);
+    buyUrl = new URL("buy", base);
+  } catch {
+    return { ok: false, error: "This product cannot be bought right now. The wallet was not charged." };
+  }
+  if (!isRakibHost(balanceUrl.hostname) || !isRakibHost(buyUrl.hostname)) {
+    return { ok: false, error: "This product cannot be bought right now. The wallet was not charged." };
+  }
+  const headers = { Authorization: `Bearer ${input.apiKey}`, Accept: "application/json" };
+  try {
+    const balanceRes = await fetch(balanceUrl, { headers, signal: AbortSignal.timeout(12000) });
+    const balanceBody = await readBody(balanceRes);
+    if (balanceRes.status === 401 || balanceRes.status === 403) {
+      return { ok: false, error: "This product cannot be bought right now. The wallet was not charged." };
+    }
+    if (balanceRes.ok) {
+      let host = "";
+      try {
+        host = new URL(balanceRes.url).hostname;
+      } catch {
+        host = "";
+      }
+      if (!host || isRakibHost(host)) {
+        const balance = readRakibBalance(balanceBody.json);
+        const currency = input.provider.currency === "NGN" ? "NGN" : "USD";
+        if (!supplierCanAfford(balance, Number(input.product.cost) || 0, currency)) {
+          return { ok: false, error: "This product is temporarily unavailable. The wallet was not charged." };
+        }
+      }
+    }
+  } catch {
+    // The balance call did not answer. A missing balance is not treated as zero, and nothing is charged unless buy succeeds.
+  }
+  const quantity = Number.isInteger(input.amount) && input.amount >= 1 && input.amount <= 20 ? input.amount : 1;
+  let res: Response;
+  try {
+    res = await fetch(buyUrl, {
+      method: "POST",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify(rakibBuyBody(productId, quantity, input.clientReference || "")),
+      signal: AbortSignal.timeout(20000),
+    });
+  } catch {
+    return { ok: false, uncertain: true, error: RAKIB_UNCONFIRMED };
+  }
+  let finalHost = "";
+  try {
+    finalHost = new URL(res.url).hostname;
+  } catch {
+    finalHost = "";
+  }
+  if (!isRakibHost(finalHost)) return { ok: false, uncertain: true, error: RAKIB_UNCONFIRMED };
+  const { json } = await readBody(res);
+  const read = interpretRakibBuy(res.status, json);
+  if (!read.ok) return { ok: false, uncertain: read.uncertain, error: read.error };
+  return { ok: true, phone: "", ref: read.delivery, waiting: false, cost, delivery: read.delivery, providerRef: read.orderId };
 }

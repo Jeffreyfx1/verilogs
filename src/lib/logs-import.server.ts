@@ -1,6 +1,7 @@
 import type { Product } from "@/lib/catalog";
 import { getSql } from "@/lib/db";
 import { cleanFieldMap, cleanPageMap, lastPageOf, mapLogProducts, publicHttpsUrl, type MappedLog } from "@/lib/logs-map";
+import { isRakibBase, isRakibHost, readRakibCategories, readRakibProducts, type RakibListing } from "@/lib/rakib";
 import { uid } from "@/lib/money";
 import { customerPrice, profitsOf } from "@/lib/pricing";
 import { logoGaps, paintProductLogos, upsertProductRows } from "@/lib/product-rows.server";
@@ -128,6 +129,10 @@ export async function saveLogProvider(input: LogProviderInput) {
   const baseUrl = `${base.origin}${base.pathname}`.replace(/\/$/, "");
   const sql = await getSql();
   const id = input.id?.trim() || uid("log");
+  if (isRakibBase(baseUrl)) {
+    const others = await sql<{ id: string }>`select id from shop_log_providers where id <> ${id} and base_url ilike ${"%rakibsocials.com%"}`;
+    if (others[0]) return { error: "RakibSocials is already configured. Edit that provider instead of adding another.", provider: null };
+  }
   const existing = await readRow(id);
   const apiKey = input.apiKey?.trim() ? input.apiKey.trim().slice(0, 300) : existing?.api_key || "";
   const currency = input.currency === "NGN" ? "NGN" : "USD";
@@ -271,6 +276,110 @@ async function callProvider(row: LogRow, pageNumber: number) {
   return { ok: true as const, error: "", body, status: res.status };
 }
 
+async function rakibGet(row: LogRow, path: string, query: Record<string, string>) {
+  const checked = publicHttpsUrl(row.base_url, path);
+  if (!checked.ok) return { ok: false as const, error: checked.error, body: null as unknown, status: 0 };
+  const url = checked.url;
+  for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value);
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (row.api_key) headers.Authorization = `Bearer ${row.api_key}`;
+  let lastError = "The provider did not respond in time.";
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    let res: Response;
+    try {
+      res = await fetch(url, { method: "GET", headers, signal: AbortSignal.timeout(20000) });
+    } catch {
+      lastError = "The provider did not respond in time.";
+      continue;
+    }
+    let finalHost = "";
+    try {
+      finalHost = new URL(res.url).hostname;
+    } catch {
+      finalHost = "";
+    }
+    if (!isRakibHost(finalHost)) return { ok: false as const, error: "The provider redirected away from its API. Nothing was imported.", body: null, status: res.status };
+    if (res.status === 429 || res.status >= 500) {
+      lastError = `The provider replied ${res.status}. Nothing new was imported.`;
+      await new Promise((resolve) => setTimeout(resolve, 800 * (attempt + 1)));
+      continue;
+    }
+    const bytes = await res.arrayBuffer();
+    if (bytes.byteLength > 2_000_000) return { ok: false as const, error: "The provider response is too large.", body: null, status: res.status };
+    let body: unknown = null;
+    try {
+      body = JSON.parse(new TextDecoder().decode(bytes));
+    } catch {
+      return { ok: false as const, error: "The provider did not return JSON.", body: null, status: res.status };
+    }
+    if (!res.ok) return { ok: false as const, error: `The provider replied ${res.status}. Nothing new was imported.`, body, status: res.status };
+    return { ok: true as const, error: "", body, status: res.status };
+  }
+  return { ok: false as const, error: lastError, body: null, status: 0 };
+}
+
+function rakibProducts(items: RakibListing[], providerId: string, currency: "NGN" | "USD", usdRate: number, profits: ReturnType<typeof profitsOf>): Product[] {
+  return items.map((item) => {
+    const price = customerPrice({ cost: item.price, currency, usdRate, category: "logs", profits }).price;
+    return {
+      id: uid("prd"),
+      providerId,
+      externalId: item.externalId,
+      category: "logs",
+      name: item.name,
+      service: item.name,
+      country: "",
+      network: item.supplierCategory,
+      price,
+      cost: item.price,
+      stock: item.stock,
+      operator: "",
+      rate: 0,
+      rates: "",
+      enabled: true,
+      validity: "",
+      variable: false,
+      description: item.description,
+      importType: "RANDOM_IMPORT",
+      serverId: "",
+      subcategory: item.kind === "vpn" ? "VPN" : "TextPlus",
+      imageUrl: item.imageUrl,
+    };
+  });
+}
+
+async function loadRakibCategories(row: LogRow) {
+  const categories = new Map<string, { name: string; imageUrl: string }>();
+  let note = "";
+  for (let page = 1; page <= 20; page += 1) {
+    const called = await rakibGet(row, "/categories", { page: String(page) });
+    if (!called.ok) {
+      if (page === 1 && (called.status === 401 || called.status === 403)) return { error: called.error, categories, note };
+      if (page === 1) note = "Category names were taken from each product because the category list could not be read.";
+      break;
+    }
+    const parsed = readRakibCategories(called.body);
+    if (!parsed.ok) {
+      if (page === 1) note = `Category list was not used. Keys: ${parsed.keys.join(", ") || "none"}.`;
+      break;
+    }
+    if (!parsed.categories.size) break;
+    let fresh = 0;
+    for (const [id, info] of parsed.categories) {
+      if (categories.has(id)) continue;
+      categories.set(id, info);
+      fresh += 1;
+    }
+    if (!fresh) break;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+  return { error: "", categories, note };
+}
+
+function rakibSummary(stats: { vpn: number; textplus: number; skipped: number; failed: number; logos: number; missingLogos: number }) {
+  return `VPN ${stats.vpn}, TextPlus ${stats.textplus}, skipped ${stats.skipped}, failed ${stats.failed}. Logos found ${stats.logos}, missing ${stats.missingLogos}.`;
+}
+
 function toProducts(items: MappedLog[], providerId: string, currency: "NGN" | "USD", usdRate: number, profits: ReturnType<typeof profitsOf>): Product[] {
   return items.map((item) => {
     const group = [item.category, item.subcategory].filter(Boolean).join(" · ");
@@ -307,10 +416,102 @@ async function remember(id: string, patch: { status: string; error?: string; imp
   await sql`update shop_log_providers set last_status = ${patch.status}, last_error = ${patch.error || ""}, last_imported = ${patch.imported ?? 0}, last_page = ${patch.page ?? 0}, updated_at = ${new Date().toISOString()} where id = ${id}`;
 }
 
+async function importRakibProvider(row: LogRow, resume: boolean) {
+  const empty = { imported: 0, created: 0, vpn: 0, textplus: 0, skipped: 0, failed: 0, logos: 0, missingLogos: 0 };
+  if (!row.api_key) return { error: "Save the RakibSocials API key first. Nothing was imported.", ...empty };
+  const providerId = await ensureShopProvider(row);
+  const { profits, usdNgn } = await shopPricing();
+  const currency = row.currency === "NGN" ? "NGN" : "USD";
+  const usdRate = Number(row.usd_rate) || usdNgn;
+  const loaded = await loadRakibCategories(row);
+  if (loaded.error) {
+    await remember(row.id, { status: "failed", error: loaded.error, imported: row.last_imported, page: row.last_page });
+    return { error: loaded.error, ...empty };
+  }
+  let pageNumber = resume && row.last_status === "failed" && row.last_page > 0 ? row.last_page + 1 : 1;
+  const seen = new Set<string>();
+  let previous = "";
+  let vpn = 0;
+  let textplus = 0;
+  let skipped = 0;
+  let failed = 0;
+  let logos = 0;
+  let missingLogos = 0;
+  let imported = 0;
+  let guard = 0;
+  const path = row.products_path?.trim() || "/products";
+  while (guard < 100) {
+    guard += 1;
+    const called = await rakibGet(row, path, { page: String(pageNumber) });
+    if (!called.ok) {
+      await remember(row.id, { status: "failed", error: called.error, imported, page: Math.max(0, pageNumber - 1) });
+      return { error: called.error, imported, created: imported, vpn, textplus, skipped, failed, logos, missingLogos };
+    }
+    const parsed = readRakibProducts(called.body, loaded.categories);
+    if (!parsed.ok) {
+      const error = `Catalogue JSON did not include a product id, name and price. Keys: ${parsed.keys.join(", ") || "none"}. Nothing new was imported.`;
+      await remember(row.id, { status: "failed", error, imported, page: Math.max(0, pageNumber - 1) });
+      return { error, imported, created: imported, vpn, textplus, skipped, failed, logos, missingLogos };
+    }
+    if (parsed.empty) break;
+    const signature = parsed.ids.slice().sort().join(",");
+    if (signature && signature === previous) break;
+    previous = signature;
+    skipped += parsed.skipped;
+    failed += parsed.failed;
+    logos += parsed.logos;
+    missingLogos += parsed.missingLogos;
+    const fresh = parsed.rows.filter((item) => {
+      if (seen.has(item.externalId)) return false;
+      seen.add(item.externalId);
+      return true;
+    });
+    if (fresh.length) {
+      await upsertProductRows(rakibProducts(fresh, providerId, currency, usdRate, profits), `rakib-${row.id}`, { keepForeignLogos: true });
+      imported += fresh.length;
+      vpn += fresh.filter((item) => item.kind === "vpn").length;
+      textplus += fresh.filter((item) => item.kind === "textplus").length;
+    }
+    if (parsed.page.done || (parsed.page.lastPage > 0 && pageNumber >= parsed.page.lastPage)) break;
+    pageNumber += 1;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  const stats = { vpn, textplus, skipped, failed, logos, missingLogos };
+  const summary = `${rakibSummary(stats)}${loaded.note ? ` ${loaded.note}` : ""}`;
+  if (guard >= 100) {
+    const error = `Stopped after 100 pages before the catalogue ended. ${summary} Use Resume.`;
+    await remember(row.id, { status: "failed", error, imported, page: pageNumber });
+    return { error, imported, created: imported, ...stats };
+  }
+  await remember(row.id, { status: "imported", error: "", imported, page: pageNumber });
+  return { error: null as string | null, imported, created: imported, ...stats, note: summary };
+}
+
 export async function testLogProvider(id: string) {
   const row = await readRow(id);
   if (!row) return { ok: false, error: "That provider was not found.", count: 0 };
   if (!row.enabled) return { ok: false, error: "Enable the provider before testing it.", count: 0 };
+  if (isRakibBase(row.base_url)) {
+    const loaded = await loadRakibCategories(row);
+    if (loaded.error) {
+      await remember(id, { status: "failed", error: loaded.error, imported: row.last_imported, page: row.last_page });
+      return { ok: false, error: loaded.error, count: 0 };
+    }
+    const called = await rakibGet(row, row.products_path?.trim() || "/products", { page: "1" });
+    if (!called.ok) {
+      await remember(id, { status: "failed", error: called.error, imported: row.last_imported, page: row.last_page });
+      return { ok: false, error: called.error, count: 0 };
+    }
+    const parsed = readRakibProducts(called.body, loaded.categories);
+    if (!parsed.ok) {
+      const error = `Catalogue JSON did not include a product id, name and price. Keys: ${parsed.keys.join(", ") || "none"}.`;
+      await remember(id, { status: "failed", error, imported: row.last_imported, page: row.last_page });
+      return { ok: false, error, count: 0 };
+    }
+    await remember(id, { status: "tested", error: "", imported: row.last_imported, page: row.last_page });
+    const detail = `Page 1 only. ${rakibSummary({ vpn: parsed.rows.filter((item) => item.kind === "vpn").length, textplus: parsed.rows.filter((item) => item.kind === "textplus").length, skipped: parsed.skipped, failed: parsed.failed, logos: parsed.logos, missingLogos: parsed.missingLogos })} Nothing was imported.`;
+    return { ok: true, error: "", count: parsed.rows.length, detail };
+  }
   const page = cleanPageMap(jsonObject(row.pagination_json));
   const called = await callProvider(row, page.pageStart);
   if (!called.ok) {
@@ -319,12 +520,33 @@ export async function testLogProvider(id: string) {
   }
   const items = mapLogProducts(called.body, cleanFieldMap(jsonObject(row.field_map)));
   await remember(id, { status: "tested", error: "", imported: row.last_imported, page: row.last_page });
-  return { ok: true, error: "", count: items.length };
+  return { ok: true, error: "", count: items.length, detail: "" };
 }
 
 export async function previewLogProvider(id: string) {
   const row = await readRow(id);
   if (!row) return { error: "That provider was not found.", rows: [] as MappedLog[] };
+  if (isRakibBase(row.base_url)) {
+    const loaded = await loadRakibCategories(row);
+    if (loaded.error) return { error: loaded.error, rows: [] as MappedLog[] };
+    const called = await rakibGet(row, row.products_path?.trim() || "/products", { page: "1" });
+    if (!called.ok) return { error: called.error, rows: [] as MappedLog[] };
+    const parsed = readRakibProducts(called.body, loaded.categories);
+    if (!parsed.ok) return { error: `Catalogue JSON did not include a product id, name and price. Keys: ${parsed.keys.join(", ") || "none"}.`, rows: [] as MappedLog[] };
+    return {
+      error: null as string | null,
+      rows: parsed.rows.slice(0, 12).map((item) => ({
+        externalId: item.externalId,
+        name: item.name,
+        description: item.description,
+        imageUrl: item.imageUrl,
+        category: item.kind === "vpn" ? "VPN" : "TextPlus",
+        subcategory: item.supplierCategory,
+        price: item.price,
+        stock: item.stock,
+      })),
+    };
+  }
   const page = cleanPageMap(jsonObject(row.pagination_json));
   const called = await callProvider(row, page.pageStart);
   if (!called.ok) return { error: called.error, rows: [] as MappedLog[] };
@@ -335,6 +557,7 @@ export async function importLogProvider(id: string, resume = false) {
   const row = await readRow(id);
   if (!row) return { error: "That provider was not found.", imported: 0, created: 0 };
   if (!row.enabled) return { error: "Enable the provider before importing.", imported: 0, created: 0 };
+  if (isRakibBase(row.base_url)) return importRakibProvider(row, resume);
   const providerId = await ensureShopProvider(row);
   const fields = cleanFieldMap(jsonObject(row.field_map));
   const page = cleanPageMap(jsonObject(row.pagination_json));
@@ -376,6 +599,39 @@ export async function refreshLogLogos(id: string) {
   if (!row) return { error: "That provider was not found.", updated: 0, missing: 0, categories: [] as string[] };
   if (!row.enabled) return { error: "Enable the provider before refreshing logos.", updated: 0, missing: 0, categories: [] as string[] };
   const providerId = row.provider_id || await ensureShopProvider(row);
+  if (isRakibBase(row.base_url)) {
+    const loaded = await loadRakibCategories(row);
+    if (loaded.error) return { error: loaded.error, updated: 0, missing: 0, categories: [] as string[] };
+    let pageNumber = 1;
+    let updated = 0;
+    let guard = 0;
+    const seen = new Set<string>();
+    let previous = "";
+    while (guard < 100) {
+      guard += 1;
+      const called = await rakibGet(row, row.products_path?.trim() || "/products", { page: String(pageNumber) });
+      if (!called.ok) {
+        const gaps = await logoGaps(providerId);
+        return { error: called.error, updated, missing: gaps.missing, categories: gaps.categories };
+      }
+      const parsed = readRakibProducts(called.body, loaded.categories);
+      if (!parsed.ok) {
+        const gaps = await logoGaps(providerId);
+        return { error: `Catalogue JSON did not include a product id, name and price. Keys: ${parsed.keys.join(", ") || "none"}.`, updated, missing: gaps.missing, categories: gaps.categories };
+      }
+      if (parsed.empty) break;
+      const signature = parsed.ids.slice().sort().join(",");
+      if (signature && signature === previous) break;
+      previous = signature;
+      const mapped = parsed.rows.filter((item) => item.imageUrl && !seen.has(item.externalId));
+      for (const item of mapped) seen.add(item.externalId);
+      if (mapped.length) updated += await paintProductLogos(providerId, mapped.map((item) => ({ externalId: item.externalId, imageUrl: item.imageUrl })), { keepForeign: true });
+      if (parsed.page.done || (parsed.page.lastPage > 0 && pageNumber >= parsed.page.lastPage)) break;
+      pageNumber += 1;
+    }
+    const gaps = await logoGaps(providerId);
+    return { error: null as string | null, updated, missing: gaps.missing, categories: gaps.categories };
+  }
   const fields = cleanFieldMap(jsonObject(row.field_map));
   const page = cleanPageMap(jsonObject(row.pagination_json));
   let pageNumber = page.pageStart;

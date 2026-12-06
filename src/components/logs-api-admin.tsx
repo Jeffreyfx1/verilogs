@@ -90,7 +90,7 @@ export function LogsApiAdmin() {
       } else if (kind === "test") {
         const res = await testLogProvider({ data: { id } });
         if (!res.ok) toast.error(res.error || "Connection failed");
-        else toast.success(`Connection ok. ${res.count} products on the first page. Nothing was imported.`);
+        else toast.success(res.detail || `Connection ok. ${res.count} products on the first page. Nothing was imported.`);
       } else if (kind === "preview") {
         const res = await previewLogProvider({ data: { id } });
         if (res.error) toast.error(res.error);
@@ -106,7 +106,12 @@ export function LogsApiAdmin() {
       } else {
         const res = await runLogImport({ data: { id, resume: kind === "resume" } });
         if (res.error) toast.error(res.error);
-        else toast.success(`${res.imported} products are in Logs / VPN.`);
+        else {
+          const counts = "vpn" in res && typeof res.vpn === "number"
+            ? ` VPN ${res.vpn}, TextPlus ${res.textplus}, skipped ${res.skipped}, failed ${res.failed}. Logos found ${res.logos}, missing ${res.missingLogos}.`
+            : "";
+          toast.success(`${res.imported} products are in Logs / VPN.${counts}`);
+        }
       }
       load();
     } catch {
@@ -119,7 +124,7 @@ export function LogsApiAdmin() {
   return (
     <section className="rounded-card border border-line bg-card p-4 shadow-card">
       <h2 className="font-extrabold">Logs API providers</h2>
-      <p className="mt-1 text-sm text-muted">Every product imported here is filed in Logs / VPN only. Add more than one provider. Keys stay on the server.</p>
+      <p className="mt-1 text-sm text-muted">Every product imported here is filed in Logs / VPN only. Add more than one provider. Keys stay on the server. RakibSocials imports VPN and TextPlus only, and does not change AccsZone.</p>
       <div className="mt-3 grid gap-3">
         {rows.map((row) => (
           <article key={row.id} className="rounded-xl border border-line p-3">
@@ -128,6 +133,7 @@ export function LogsApiAdmin() {
                 <p className="font-bold">{row.name} {row.enabled ? "" : "· disabled"}</p>
                 <p className="text-xs text-muted">{row.method} {row.baseUrl}{row.productsPath} · {row.hasKey ? "key saved" : "no key"} · {row.lastImported} imported</p>
                 {row.lastError ? <p className="text-xs text-danger">{row.lastError}</p> : null}
+                {row.baseUrl.includes("rakibsocials.com") ? <p className="text-xs text-muted">VPN and TextPlus only. Out-of-stock rows stay visible here. The key is not shown to customers.</p> : null}
               </div>
               <div className="flex flex-wrap gap-2">
                 <Button tone="soft" busy={busy === row.id + "test"} onClick={() => void act(row.id, "test")}>Test connection</Button>
@@ -199,7 +205,27 @@ export function LogsApiAdmin() {
         </Field>
       </div>
       <p className="mt-2 text-xs text-muted">Selling price uses the Logs profit, currently added once per order. A ₦5,000 provider cost with ₦1,500 profit is {naira(6500)} after conversion.</p>
-      <Button className="mt-3" busy={busy === "save"} onClick={() => void save()}>{form.id ? "Update provider" : "Add provider"}</Button>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <Button className="mt-3" busy={busy === "save"} onClick={() => void save()}>{form.id ? "Update provider" : "Add provider"}</Button>
+        {rows.some((row) => row.baseUrl.includes("rakibsocials.com")) ? null : (
+          <Button tone="soft" className="mt-3" onClick={() => setForm({
+            ...blank,
+            name: "RakibSocials",
+            baseUrl: "https://rakibsocials.com/api/v1",
+            productsPath: "/products",
+            method: "GET",
+            authMethod: "bearer",
+            apiKeyHeader: "Authorization",
+            queryJson: "{}",
+            bodyJson: "{}",
+            paginationJson: JSON.stringify({ mode: "page", pageParam: "page", pageStart: 1, lastPagePath: "meta.last_page", itemsPath: "products" }),
+            fieldMap: JSON.stringify({ id: "id", name: "name", description: "description", image: "image", category: "category.name", subcategory: "subcategory.name", price: "price", stock: "stock", items: "products" }, null, 2),
+            enabled: false,
+            currency: "NGN",
+            usdRate: 0,
+          })}>Fill RakibSocials</Button>
+        )}
+      </div>
     </section>
   );
 }

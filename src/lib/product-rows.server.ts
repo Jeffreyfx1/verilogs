@@ -73,7 +73,7 @@ function rowOf(row: Record<string, unknown>): Product {
   };
 }
 
-export async function upsertProductRows(products: Product[], sync: string) {
+export async function upsertProductRows(products: Product[], sync: string, options?: { keepForeignLogos?: boolean }) {
   const sql = await getSql();
   const size = 200;
   for (let i = 0; i < products.length; i += size) {
@@ -121,7 +121,15 @@ export async function upsertProductRows(products: Product[], sync: string) {
          rate = excluded.rate, rates = excluded.rates, category = excluded.category,
          import_type = excluded.import_type, server_id = excluded.server_id, validity = excluded.validity,
          smm_min = excluded.smm_min, smm_max = excluded.smm_max, smm_type = excluded.smm_type, smm_refill = excluded.smm_refill,
-         image_url = case when excluded.image_url <> '' then excluded.image_url else shop_products.image_url end,
+         image_url = case
+           when ${options?.keepForeignLogos ? "true" : "false"}
+             and coalesce(shop_products.image_url, '') <> ''
+             and shop_products.image_url not like 'https://rakibsocials.com/%'
+             and shop_products.image_url not like 'https://www.rakibsocials.com/%'
+           then shop_products.image_url
+           when excluded.image_url <> '' then excluded.image_url
+           else shop_products.image_url
+         end,
          marketplace_subcategory = case when shop_products.marketplace_subcategory <> '' then shop_products.marketplace_subcategory else excluded.marketplace_subcategory end,
          enabled = shop_products.enabled,
          variable = case when shop_products.price_locked then shop_products.variable else excluded.variable end,
@@ -322,7 +330,7 @@ export async function setProductImage(id: string, imageUrl: string) {
   return !!rows[0];
 }
 
-export async function paintProductLogos(providerId: string, rows: Array<{ externalId: string; imageUrl: string }>) {
+export async function paintProductLogos(providerId: string, rows: Array<{ externalId: string; imageUrl: string }>, options?: { keepForeign?: boolean }) {
   const usable = rows.filter((row) => row.externalId && publicImage(row.imageUrl));
   if (!providerId || !usable.length) return 0;
   const sql = await getSql();
@@ -343,6 +351,12 @@ export async function paintProductLogos(providerId: string, rows: Array<{ extern
          and product.external_id = logo.external_id
          and logo.image_url <> ''
          and product.image_url is distinct from logo.image_url
+         and (
+           ${options?.keepForeign ? "false" : "true"}
+           or coalesce(product.image_url, '') = ''
+           or product.image_url like 'https://rakibsocials.com/%'
+           or product.image_url like 'https://www.rakibsocials.com/%'
+         )
        returning product.id`,
       values,
     );

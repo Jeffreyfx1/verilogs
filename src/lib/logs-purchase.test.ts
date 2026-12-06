@@ -83,3 +83,89 @@ test("logs and vpn on AccsZone use the saved key and one purchase call", async (
     globalThis.fetch = original;
   }
 });
+
+test("RakibSocials buy uses its own endpoint and does not charge on failure", async () => {
+  const calls: { url: string; method: string; auth: string; body: string }[] = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    calls.push({ url, method: String(init?.method || "GET"), auth: String(new Headers(init?.headers).get("Authorization") || ""), body: String(init?.body || "") });
+    if (url.endsWith("/balance")) return new Response(JSON.stringify({ balance: "5000", currency: "NGN" }), { status: 200 });
+    return new Response(JSON.stringify({ error: "insufficient stock" }), { status: 409 });
+  }) as typeof fetch;
+  try {
+    const placed = await placeOnProvider({
+      product,
+      provider: { ...provider, id: "prov_rakib", name: "RakibSocials", baseUrl: "https://rakibsocials.com/api/v1", currency: "NGN" },
+      apiKey: "rakib-secret",
+      phone: "",
+      amount: 1,
+      clientReference: "once-rakib",
+    });
+    assert.equal(placed.ok, false);
+    if (!placed.ok) {
+      assert.match(placed.error, /wallet was not charged/i);
+      assert.equal(placed.error.includes("rakib-secret"), false);
+      assert.equal(placed.error.includes("rakibsocials"), false);
+      assert.equal(placed.error.includes("insufficient stock"), false);
+    }
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].url, "https://rakibsocials.com/api/v1/balance");
+    assert.equal(calls[1].url, "https://rakibsocials.com/api/v1/buy");
+    assert.equal(calls[1].method, "POST");
+    assert.equal(calls[1].auth, "Bearer rakib-secret");
+    assert.match(calls[1].body, /"product_id":8841/);
+    assert.match(calls[1].body, /"client_reference":"once-rakib"/);
+    assert.equal(calls.some((call) => call.url.includes("accszone.com")), false);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("a low RakibSocials balance does not send a second order", async () => {
+  const calls: string[] = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    calls.push(String(input));
+    return new Response(JSON.stringify({ balance: 10, currency: "NGN" }), { status: 200 });
+  }) as typeof fetch;
+  try {
+    const placed = await placeOnProvider({
+      product: { ...product, cost: 1400 },
+      provider: { ...provider, name: "RakibSocials", baseUrl: "https://rakibsocials.com/api/v1", currency: "NGN" },
+      apiKey: "rakib-secret",
+      phone: "",
+      amount: 1,
+      clientReference: "once-rakib",
+    });
+    assert.equal(placed.ok, false);
+    assert.deepEqual(calls, ["https://rakibsocials.com/api/v1/balance"]);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("a RakibSocials timeout is uncertain and does not look like success", async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    if (String(input).endsWith("/balance")) return new Response(JSON.stringify({ balance: 9000, currency: "NGN" }), { status: 200 });
+    throw new DOMException("The operation was aborted", "TimeoutError");
+  }) as typeof fetch;
+  try {
+    const placed = await placeOnProvider({
+      product,
+      provider: { ...provider, name: "RakibSocials", baseUrl: "https://rakibsocials.com/api/v1", currency: "NGN" },
+      apiKey: "rakib-secret",
+      phone: "",
+      amount: 1,
+      clientReference: "once-rakib",
+    });
+    assert.equal(placed.ok, false);
+    if (!placed.ok) {
+      assert.equal(placed.uncertain, true);
+      assert.match(placed.error, /reconciliation/i);
+    }
+  } finally {
+    globalThis.fetch = original;
+  }
+});
