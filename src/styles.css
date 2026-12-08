@@ -69,6 +69,16 @@
   font-weight: 700;
 }
 
+.btn-gradient:disabled,
+.btn-gradient:disabled:hover,
+.btn-gradient:disabled:active {
+  background-image: none;
+  background-color: #d5e2ea;
+  color: #5d7482;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
 .balance-card {
   background:
     radial-gradient(90% 120% at 100% 0%, rgba(255, 255, 255, 0.18), transparent 52%),

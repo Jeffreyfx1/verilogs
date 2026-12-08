@@ -34,6 +34,15 @@ export function statusTone(status: string) {
   return "bg-amber-50 text-amber-900";
 }
 
+const PUBLIC_EVENT_NOTES = new Set(["Reply sent", "Customer sent a follow-up", "Status changed", "Reopened"]);
+
+/** Customers only receive the fixed public status labels. Any other event note stays on the admin view. */
+export function customerEventNote(note: string, admin: boolean) {
+  const text = String(note || "");
+  if (admin) return text;
+  return PUBLIC_EVENT_NOTES.has(text) ? text : "";
+}
+
 export type ComplaintRow = {
   id: string;
   reference: string;

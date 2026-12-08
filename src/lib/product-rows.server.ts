@@ -266,6 +266,20 @@ export async function decrementStock(id: string) {
   await sql.query("update shop_products set stock = case when stock > 0 then stock - 1 else stock end where id = $1", [id]);
 }
 
+/** One row, only when stock is still positive. A second buyer of the last unit gets "empty". */
+export async function reserveLogStock(id: string): Promise<"reserved" | "empty"> {
+  if (!id) return "empty";
+  const sql = await getSql();
+  const rows = await sql.query<{ stock: number }>("update shop_products set stock = stock - 1 where id = $1 and stock > 0 returning stock", [id]);
+  return rows[0] ? "reserved" : "empty";
+}
+
+export async function releaseLogStock(id: string) {
+  if (!id) return;
+  const sql = await getSql();
+  await sql.query("update shop_products set stock = stock + 1 where id = $1", [id]);
+}
+
 export async function queryExtras(input: { q?: string; providerIds: string[]; kind?: "vpn" | "smm" | "random" | "shop"; page?: number; subcategory?: string; after?: string }) {
   if (!input.providerIds.length) return { rows: [] as Product[], more: false, next: "" };
   const sql = await getSql();

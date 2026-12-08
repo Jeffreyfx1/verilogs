@@ -59,16 +59,31 @@ test("purchase view shows only stored provider data", () => {
   assert.equal(admin.reference, "az-42");
   assert.equal(logs.poll, false);
   const facebook = "buyer@example.com:fb-secret:mail-secret";
-  const held = purchaseView({ id: "fb", category: "logs", title: "USA Facebook", service: "Facebook", amount: 1800, status: "completed", server: "AccsZone", delivery: facebook, detail: "Account format: Facebook Email : Facebook Password : Email Password" });
+  const listing = "Account format: Facebook Email : Facebook Password : Email Password\nINTERNAL NOTE do not show this listing";
+  const held = purchaseView({ id: "fb", category: "logs", title: "USA Facebook", service: "Facebook", amount: 1800, status: "completed", server: "AccsZone", providerOrderId: "az-fb", delivery: facebook, detail: listing });
   assert.equal(held.rawHeld, true);
-  assert.deepEqual(held.delivery, []);
-  assert.equal(held.accounts.length, 0);
+  assert.equal(held.delivery[0], facebook);
+  assert.equal(held.accounts[0]?.fields[0]?.value, "buyer@example.com");
+  assert.equal(held.accounts[0]?.fields[1]?.value, "fb-secret");
   assert.equal(held.detail, "");
-  assert.equal(JSON.stringify(held).includes(facebook), false);
-  const heldAdmin = purchaseView({ id: "fb", category: "logs", title: "USA Facebook", service: "Facebook", amount: 1800, status: "completed", server: "AccsZone", delivery: facebook, detail: "Account format: Facebook Email : Facebook Password : Email Password" }, [], { admin: true });
+  assert.equal(JSON.stringify(held).includes("INTERNAL NOTE"), false);
+  assert.equal(JSON.stringify(held).includes("az-fb"), false);
+  const heldAdmin = purchaseView({ id: "fb", category: "logs", title: "USA Facebook", service: "Facebook", amount: 1800, status: "completed", server: "AccsZone", providerOrderId: "az-fb", delivery: facebook, detail: listing }, [], { admin: true });
   assert.equal(heldAdmin.delivery[0], facebook);
-  assert.match(heldAdmin.detail, /Account format/);
-  assert.equal(heldAdmin.accounts.length, 0);
+  assert.match(heldAdmin.detail, /INTERNAL NOTE/);
+  assert.equal(heldAdmin.reference, "az-fb");
+
+  const missing = purchaseView({ id: "miss", category: "logs", title: "Gmail", amount: 900, status: "completed", providerOrderId: "az-9", code: "az-9", detail: "Account format: Email : Password" });
+  assert.deepEqual(missing.delivery, []);
+  assert.equal(missing.accounts.length, 0);
+  assert.match(missing.note, /no stored delivery/);
+  assert.equal(JSON.stringify(missing).includes("az-9"), false);
+  assert.equal(JSON.stringify(missing).includes("Account format"), false);
+
+  const older = purchaseView({ id: "old", userId: "ada", category: "logs", title: "Older", amount: 100, status: "completed", delivery: "older-secret" });
+  const newer = purchaseView({ id: "new", userId: "bola", category: "logs", title: "Newer", amount: 100, status: "completed", delivery: "newer-secret" });
+  assert.equal(JSON.stringify(older).includes("newer-secret"), false);
+  assert.equal(JSON.stringify(newer).includes("older-secret"), false);
 
   const fromCode = purchaseView({ id: "e", category: "data", title: "1GB", amount: 300, status: "completed", code: "VTU-REF-1" });
   assert.deepEqual(fromCode.delivery, ["VTU-REF-1"]);

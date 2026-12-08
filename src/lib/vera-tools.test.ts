@@ -22,6 +22,7 @@ test("Vera tools follow the signed-in role and hide other people's deliveries", 
     name: "Ada",
     orders: [
       { id: "mine", userId: "u1", title: "Telegram UK", category: "number", status: "waiting", amount: 500, createdAt: "2026-11-28T01:00:00.000Z", code: "123456789012345", phone: "+447700900123" },
+      { id: "logmine", userId: "u1", title: "Facebook log", category: "logs", status: "completed", amount: 1500, createdAt: "2026-11-28T03:00:00.000Z", detail: "Internal admin note sk-live", delivery: "user:pass", code: "user:pass", cost: 40, gain: 20 },
       { id: "other", userId: "u2", title: "Secret other", category: "logs", status: "completed", amount: 9000, createdAt: "2026-11-28T02:00:00.000Z", delivery: "cookie=secret", code: "LEAK" },
     ],
     txns: [{ userId: "u1", kind: "topup", amount: 4000, note: "Paystack success", createdAt: "2026-11-28T00:30:00.000Z" }],
@@ -30,12 +31,15 @@ test("Vera tools follow the signed-in role and hide other people's deliveries", 
   assert.equal(snap.balance, 4000);
   assert.equal(snap.recent[0].amount, 4000);
   const orders = JSON.parse(await runVeraTool("my_orders", {}, { id: "u1", role: "customer" }, shop));
-  assert.deepEqual(orders.orders.map((order: { id: string }) => order.id), ["mine"]);
-  assert.equal(orders.orders[0].code, "123456789012");
+  assert.deepEqual(orders.orders.map((order: { id: string }) => order.id), ["logmine", "mine"]);
+  assert.equal(orders.orders[1].code, "123456789012");
   const dumped = JSON.stringify(orders);
   assert.equal(dumped.includes("Secret"), false);
   assert.equal(dumped.includes("cookie"), false);
   assert.equal(dumped.includes("LEAK"), false);
+  assert.equal(dumped.includes("Internal admin"), false);
+  assert.equal(dumped.includes("sk-live"), false);
+  assert.equal(dumped.includes("user:pass"), false);
   const foreign = JSON.parse(await runVeraTool("order_status", { orderId: "other" }, { id: "u1", role: "admin" }, shop));
   assert.match(foreign.error, /No matching order/);
 });

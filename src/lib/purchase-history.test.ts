@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { airtimeSalesOpen, historyFilterFromHash, isRawFacebookDelivery, isRetiredBill, listPurchases, orderQuantity, pagePurchases, purchaseStatusLabel, purchaseTypeLabel, smmSalesOpen, type HistoryOrder } from "./purchase-history.ts";
+import { airtimeSalesOpen, historyFilterFromHash, isRawFacebookDelivery, isRetiredBill, listPurchases, mergeStoredDelivery, orderQuantity, pagePurchases, purchaseAccess, purchaseStatusLabel, purchaseTypeLabel, smmSalesOpen, verifiedDeliveryText, type HistoryOrder } from "./purchase-history.ts";
 
 const rows: HistoryOrder[] = [
   { id: "log-1", userId: "ada", category: "logs", title: "Facebook followers pack", amount: 1500, status: "completed", createdAt: "2026-11-01T10:00:00.000Z", detail: "pack" },
@@ -68,4 +68,18 @@ test("facebook account deliveries are held raw and follower packs are not", () =
   assert.equal(isRawFacebookDelivery({ category: "logs", title: "Facebook followers pack", detail: "pack" }), false);
   assert.equal(isRawFacebookDelivery({ category: "logs", title: "Gmail", detail: "Account format: Email : Password" }), false);
   assert.equal(isRawFacebookDelivery({ category: "numbers", title: "Facebook" }), false);
+});
+
+test("logs delivery stays on its own order and a refresh cannot wipe it", () => {
+  assert.equal(verifiedDeliveryText({ category: "logs", delivery: "user:pass", code: "az-1", providerOrderId: "az-1" }), "user:pass");
+  assert.equal(verifiedDeliveryText({ category: "logs", delivery: "", code: "az-1", providerOrderId: "az-1" }), "");
+  assert.equal(verifiedDeliveryText({ category: "logs", delivery: "", code: "legacy-pass", providerOrderId: "az-1" }), "legacy-pass");
+  assert.equal(verifiedDeliveryText({ category: "logs", detail: "shared listing" } as { category: string }), "");
+  assert.equal(mergeStoredDelivery("stored-secret", ""), "stored-secret");
+  assert.equal(mergeStoredDelivery("stored-secret", "other-order"), "stored-secret");
+  assert.equal(mergeStoredDelivery("", "same-order-fulfilment"), "same-order-fulfilment");
+  assert.equal(purchaseAccess({ userId: "ada" }, { id: "ada", role: "customer" }), true);
+  assert.equal(purchaseAccess({ userId: "ada" }, { id: "bola", role: "customer" }), false);
+  assert.equal(purchaseAccess({ userId: "ada" }, { id: "admin", role: "admin" }), true);
+  assert.equal(purchaseAccess(null, { id: "ada", role: "customer" }), false);
 });

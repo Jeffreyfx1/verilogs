@@ -22,6 +22,14 @@ export function providerCallOutcome(error: unknown) {
   return { uncertain: false as const, error: "The number service could not be reached. The wallet was not charged." };
 }
 
+const LOGS_UNCONFIRMED = "The supplier did not confirm delivery. The wallet was not charged. It is held for reconciliation and will not be purchased again.";
+
+function logsTransportFailure(error: unknown): { ok: false; uncertain?: boolean; error: string } {
+  const outcome = providerCallOutcome(error);
+  if (outcome.uncertain) return { ok: false, uncertain: true, error: LOGS_UNCONFIRMED };
+  return { ok: false, error: "The supplier could not be reached. The wallet was not charged." };
+}
+
 const FIVE: Record<string, string> = {
   "united kingdom": "england",
   "united states": "usa",
@@ -220,15 +228,16 @@ export async function placeOnProvider(input: { product: Product; provider: Provi
         body: JSON.stringify({ ad_id: adId, quantity: 1, client_reference: input.clientReference || undefined }),
         signal: AbortSignal.timeout(20000),
       });
-    } catch {
-      return { ok: false, error: "AccsZone could not be reached. The wallet was not charged." };
+    } catch (err) {
+      return logsTransportFailure(err);
     }
-    const { text, json } = await readBody(res);
+    const { json } = await readBody(res);
     const data = json.data && typeof json.data === "object" ? json.data as Record<string, unknown> : json;
     const accounts = Array.isArray(data.accounts) ? data.accounts.map((item) => String(item)).filter(Boolean) : [];
-    if (!res.ok || !accounts.length) {
-      const raw = String(json.message || data.message || text || "AccsZone refused the order.").replace(/accounts?/gi, "order").slice(0, 180);
-      return { ok: false, error: raw || "AccsZone refused the order. The wallet was not charged." };
+    if (res.ok && !accounts.length) return { ok: false, uncertain: true, error: LOGS_UNCONFIRMED };
+    if (!res.ok) {
+      if (res.status >= 500) return { ok: false, uncertain: true, error: LOGS_UNCONFIRMED };
+      return { ok: false, error: "The supplier refused the order. The wallet was not charged." };
     }
     const orderId = String(data.order_id || "");
     return { ok: true, phone: "", ref: accounts.join("\n"), waiting: false, cost, delivery: accounts.join("\n"), providerRef: orderId };

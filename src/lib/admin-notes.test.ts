@@ -9,6 +9,8 @@ test("admins get an in-app note when a customer joins or buys", async () => {
     email: "ada-note@example.com",
     phone: "08031234567",
     password: "password1",
+    confirm: "password1",
+    terms: true as const,
   });
   assert.equal(joined.error, null);
   const signup = joined.data.notifications.find((note) => note.userId === "usr_admin");

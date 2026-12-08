@@ -169,3 +169,34 @@ test("a RakibSocials timeout is uncertain and does not look like success", async
     globalThis.fetch = original;
   }
 });
+
+test("an AccsZone timeout is uncertain and a response without delivery is not success", async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () => {
+    throw new DOMException("The operation was aborted", "TimeoutError");
+  }) as typeof fetch;
+  try {
+    const timedOut = await placeOnProvider({ product, provider, apiKey: "secret-key", phone: "", amount: 1, clientReference: "once" });
+    assert.equal(timedOut.ok, false);
+    if (!timedOut.ok) {
+      assert.equal(timedOut.uncertain, true);
+      assert.match(timedOut.error, /reconciliation/i);
+      assert.equal(timedOut.error.includes("accszone"), false);
+      assert.equal(timedOut.error.includes("secret-key"), false);
+    }
+  } finally {
+    globalThis.fetch = original;
+  }
+
+  globalThis.fetch = (async () => new Response(JSON.stringify({ data: { accounts: [], order_id: "az-empty" } }), { status: 200 })) as typeof fetch;
+  try {
+    const empty = await placeOnProvider({ product, provider, apiKey: "secret-key", phone: "", amount: 1, clientReference: "once" });
+    assert.equal(empty.ok, false);
+    if (!empty.ok) {
+      assert.equal(empty.uncertain, true);
+      assert.equal(empty.error.includes("az-empty"), false);
+    }
+  } finally {
+    globalThis.fetch = original;
+  }
+});

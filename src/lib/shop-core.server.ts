@@ -409,7 +409,15 @@ async function runAct(op: string, payload: Record<string, unknown>): Promise<App
     const num = (k: string) => (typeof payload[k] === "number" ? (payload[k] as number) : Number(payload[k]));
 
     if (op === "register") {
-      const out = await registerUser(doc, { name: str("name"), email: str("email"), phone: str("phone"), password: str("password"), referralCode: str("referral") });
+      const out = await registerUser(doc, {
+        name: str("name"),
+        email: str("email"),
+        phone: str("phone"),
+        password: str("password"),
+        confirm: str("confirm"),
+        terms: payload.terms === true,
+        referralCode: str("referral"),
+      });
       doc = out.data;
       error = out.error;
       mail = "mail" in out ? out.mail : undefined;
@@ -652,6 +660,7 @@ async function completePurchase(doc: Data, userId: string | null, productId: str
   if (quoted.category === "airtime") return { error: "Airtime is sold from the network list, not from the catalogue. Nothing was sent.", data: doc };
   if (!smmSalesOpen() && quoted.category === "smm") return { error: SMM_CLOSED, data: doc };
   if (isRetiredBill(quoted.category)) return { error: BILL_CLOSED, data: doc };
+  const logsLike = quoted.category === "logs" || quoted.category === "vpn";
   const sticker = quoted.price;
   const user = userId ? doc.users.find((item) => item.id === userId) : null;
   const face = quoted.variable ? Math.round(extra.amount || 0) : sticker;
@@ -713,14 +722,32 @@ async function completePurchase(doc: Data, userId: string | null, productId: str
     return { error: "This product is not connected to a provider with saved credentials, so the order was not sent and the wallet was not charged.", data: doc };
   }
   if (quoted.category === "vpn" && !apiKey) return { error: "VPN is coming soon.", data: doc };
+  let reserved = false;
+  if (logsLike) {
+    const { reserveLogStock } = await import("@/lib/product-rows.server");
+    const held = await reserveLogStock(quoted.id);
+    if (held !== "reserved") {
+      if (key) await markPurchaseKey(key, "failed");
+      return { error: "This item is out of stock. The wallet was not charged.", data: doc };
+    }
+    reserved = true;
+  }
   const placed = await placeOnProvider({ product: quoted, provider, apiKey, phone: extra.phone || "", amount: providerAmount, detail: extra.detail || "", clientReference: key });
   if (!placed.ok) {
     if (placed.uncertain) {
       if (key) await markPurchaseKey(key, "needs_review", { amount: charge, detail: placed.error });
       return { error: placed.error, data: doc };
     }
+    if (reserved) {
+      const { releaseLogStock } = await import("@/lib/product-rows.server");
+      await releaseLogStock(quoted.id);
+    }
     if (key) await markPurchaseKey(key, "failed");
     return { error: placed.error, data: doc };
+  }
+  if (logsLike && !String(placed.delivery || "").trim()) {
+    if (key) await markPurchaseKey(key, "needs_review", { providerOrderId: placed.providerRef || "", amount: charge, detail: "Supplier response had no delivery text" });
+    return { error: "The supplier did not return delivery information. The wallet was not charged. It is held for reconciliation and will not be purchased again.", data: doc };
   }
   const cost = placed.cost > 0 ? placed.cost : priced.costNgn;
   const gain = charge - cost;
@@ -755,7 +782,7 @@ async function completePurchase(doc: Data, userId: string | null, productId: str
     detail: extra.detail,
     cost,
     gain: charge - cost,
-    code: numberLike || quoted.category === "smm" ? "" : delivery || placed.ref,
+    code: numberLike || quoted.category === "smm" ? "" : logsLike ? delivery : delivery || placed.ref,
     providerOrderId: quoted.category === "smm" ? placed.ref : providerRef,
     providerStatus: quoted.category === "smm" ? "Pending" : quoted.category === "usa" ? "active" : "",
     refillAvailable: !!quoted.smmRefill,
@@ -775,7 +802,7 @@ async function completePurchase(doc: Data, userId: string | null, productId: str
     users: bought.data.users.map((item) => (item.id === user.id ? { ...item, balance: debited.balance } : item)),
   };
   if (key) await markPurchaseKey(key, "completed", { orderId: data.orders[0]?.id || "", providerOrderId: placed.ref, amount: charge, detail: reconcileDetail });
-  await decrementStock(quoted.id);
+  if (!reserved) await decrementStock(quoted.id);
   const order = data.orders[0];
   if (order) {
     try {
@@ -1538,6 +1565,7 @@ export async function openPurchase(orderId: string, refresh: boolean) {
   if (!order || (order.userId !== me.id && me.role !== "admin")) return { error: "That purchase was not found on this account.", view: null };
   const { messagesFrom, pullProviderSms, readFulfilment, saveFulfilmentMessages } = await import("@/lib/fulfilment.server");
   const { mergeMessages, purchaseView } = await import("@/lib/fulfilment");
+  const { mergeStoredDelivery } = await import("@/lib/purchase-history");
   const row = await readFulfilment(orderId).catch(() => null);
   const numberLike = order.category === "number" || order.category === "numbers" || order.category === "rent" || order.category === "usa";
   const reference = order.providerOrderId || row?.provider_ref || "";
@@ -1577,7 +1605,7 @@ export async function openPurchase(orderId: string, refresh: boolean) {
     ...current,
     country: current.country || row?.country || "",
     service: current.service || row?.service || "",
-    delivery: current.delivery || row?.delivery || "",
+    delivery: mergeStoredDelivery(current.delivery || "", row?.delivery || ""),
     providerOrderId: current.providerOrderId || row?.provider_ref || "",
   }, messages, { admin: me.role === "admin" });
   return { error: null as string | null, view };

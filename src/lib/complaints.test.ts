@@ -248,8 +248,30 @@ test("complaint images and voice notes persist for the owner and are refused oth
     assert.ok(end.detail?.events.some((event) => event.note === "Reopened"));
     const noted = await noteAdminComplaint(admin, created.id, "Do not show this voice note note.");
     assert.equal(noted.error, null);
+    const secretEvent = await sql.query(
+      `insert into shop_complaint_events (id, complaint_id, from_status, to_status, actor_id, actor_role, note)
+       values ('cevt-secret-note', $1, 'under_review', 'under_review', $2, 'admin', 'Supplier key sk-live-do-not-show')`,
+      [created.id, admin.id],
+    );
+    assert.equal(secretEvent.length >= 0, true);
+    const internalRow = await sql.query<{ id: string }>("select id from shop_complaint_messages where complaint_id = $1 and internal = true order by created_at desc limit 1", [created.id]);
+    await sql.query(
+      `insert into shop_complaint_attachments (id, complaint_id, message_id, kind, mime, size_bytes, duration_ms, bytes)
+       values ('catt-internal-note', $1, $2, 'image', 'image/png', 3, 0, $3)`,
+      [created.id, internalRow[0]?.id || "", Buffer.from([0x89, 0x50, 0x4e])],
+    );
     const customerEnd = await readComplaint(ada, created.id);
     assert.equal(JSON.stringify(customerEnd.detail).includes("Do not show this voice note note"), false);
+    assert.equal(JSON.stringify(customerEnd.detail).includes("sk-live-do-not-show"), false);
+    const adminEnd = await readComplaint(admin, created.id);
+    assert.equal(JSON.stringify(adminEnd.detail).includes("sk-live-do-not-show"), true);
+    const hiddenFile = await readComplaintFile(ada, "catt-internal-note");
+    assert.equal(hiddenFile.dataUrl, "");
+    assert.equal(hiddenFile.error, "File not found.");
+    const adminFile = await readComplaintFile(admin, "catt-internal-note");
+    assert.match(adminFile.dataUrl, /^data:image\/png;base64,/);
+    const strangerFile = await readComplaintFile(bola, imageMsg?.attachments[0]?.id || "");
+    assert.equal(strangerFile.dataUrl, "");
   } finally {
     await wipe(sql);
     if (before[0]?.doc) await sql.query("update shop_state set doc = $1 where id = 'main'", [before[0].doc]);

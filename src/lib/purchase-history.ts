@@ -77,6 +77,33 @@ export function isRawFacebookDelivery(order: { category?: string; title?: string
   return true;
 }
 
+/** Delivery that belongs to this order. A provider reference or a shared listing description is not delivery. */
+export function verifiedDeliveryText(order: { category?: string; delivery?: string; code?: string; providerOrderId?: string }) {
+  const category = order.category || "";
+  const delivery = String(order.delivery || "").trim();
+  const code = String(order.code || "").trim();
+  const ref = String(order.providerOrderId || "").trim();
+  if (category === "logs" || category === "vpn") {
+    if (delivery) return delivery;
+    if (code && code !== ref) return code;
+    return "";
+  }
+  if (category === "number" || category === "numbers" || category === "rent" || category === "usa") return "";
+  return delivery || code;
+}
+
+/** A later read may fill an empty delivery. It must not wipe a delivery already stored on the order. */
+export function mergeStoredDelivery(orderDelivery: string, fulfilmentDelivery: string) {
+  const own = String(orderDelivery || "").trim();
+  if (own) return own;
+  return String(fulfilmentDelivery || "").trim();
+}
+
+export function purchaseAccess(order: { userId?: string } | null | undefined, viewer: { id?: string; role?: string } | null | undefined) {
+  if (!order || !viewer?.id) return false;
+  return viewer.role === "admin" || order.userId === viewer.id;
+}
+
 export function orderQuantity(detail: string) {
   try {
     const parsed = JSON.parse(detail) as { quantity?: number };

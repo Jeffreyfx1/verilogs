@@ -3,7 +3,7 @@ import { createFileRoute, Link, useRouterState } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { BtnSpinner } from "@/components/ui";
 import { naira, when } from "@/lib/money";
-import { historyFilterFromHash, isRawFacebookDelivery, listPurchases, orderQuantity, pagePurchases, purchaseStatusLabel, purchaseTypeLabel, type HistoryFilter } from "@/lib/purchase-history";
+import { historyFilterFromHash, listPurchases, orderQuantity, pagePurchases, purchaseStatusLabel, purchaseTypeLabel, verifiedDeliveryText, type HistoryFilter } from "@/lib/purchase-history";
 import { useStore } from "@/lib/store";
 
 export const Route = createFileRoute("/dashboard/history")({ component: HistoryPage });
@@ -96,9 +96,9 @@ function HistoryPage() {
   );
 }
 
-function orderSummary(order: { category?: string; title?: string; service?: string; detail?: string; server?: string; network?: string; phone?: string; code?: string; providerStatus?: string }) {
-  const held = isRawFacebookDelivery(order);
-  const line = [order.server, order.network, order.phone, !held && order.code ? `code ${order.code}` : "", order.providerStatus, !held && order.detail && !order.detail.startsWith("{") ? order.detail : ""].filter(Boolean).join(" · ");
-  if (line) return line;
-  return held ? "Facebook account details are stored for review." : "";
+function orderSummary(order: { category?: string; delivery?: string; code?: string; providerOrderId?: string; server?: string; network?: string; phone?: string; providerStatus?: string }) {
+  if (order.category === "logs" || order.category === "vpn") {
+    return verifiedDeliveryText(order) ? "Delivery is stored on this order." : "No delivery is stored on this order.";
+  }
+  return [order.server, order.network, order.phone, order.code ? `code ${order.code}` : "", order.providerStatus].filter(Boolean).join(" · ");
 }

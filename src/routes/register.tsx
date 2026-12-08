@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { Glyph, glyph } from "@/components/icons";
 import { toast } from "sonner";
@@ -6,6 +6,7 @@ import { GooglePicker } from "@/components/google-picker";
 import { PromoBanners } from "@/components/promos";
 import { Button, Field, inputClass, Logo } from "@/components/ui";
 import { normalizeReferralCode } from "@/lib/referral";
+import { signupIssues, signupReady } from "@/lib/signup";
 import { useStore, useUser } from "@/lib/store";
 import { trackRegistration } from "@/lib/tiktok-client";
 
@@ -28,7 +29,14 @@ function RegisterPage() {
   const [remember, setRemember] = useState(true);
   const [show, setShow] = useState(false);
   const [busy, setBusy] = useState(false);
-  const set = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement>) => setForm({ ...form, [k]: e.target.value });
+  const [touched, setTouched] = useState(false);
+  const lock = useRef(false);
+  const set = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement>) => {
+    setTouched(true);
+    setForm({ ...form, [k]: e.target.value });
+  };
+  const issues = signupIssues({ ...form, terms });
+  const ready = signupReady({ ...form, terms });
 
   useEffect(() => {
     if (user) nav({ to: "/dashboard", replace: true });
@@ -48,12 +56,15 @@ function RegisterPage() {
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!terms) return toast.error("Agree to the terms to create an account.");
-    if (form.password !== form.confirm) return toast.error("Passwords do not match.");
-    if (form.phone.trim().length < 8) return toast.error("Enter a real phone number.");
+    setTouched(true);
+    if (lock.current || busy || !ready) {
+      if (!ready) toast.error(issues[0] || "Complete every required field.");
+      return;
+    }
+    lock.current = true;
     setBusy(true);
     try {
-      const err = await register({ ...form, remember, referral });
+      const err = await register({ ...form, remember, referral, terms });
       if (err) toast.error(err);
       else {
         trackRegistration();
@@ -62,6 +73,7 @@ function RegisterPage() {
     } catch {
       toast.error("Could not reach the shop. Try again.");
     } finally {
+      lock.current = false;
       setBusy(false);
     }
   };
@@ -92,10 +104,15 @@ function RegisterPage() {
             Remember me on this device
           </label>
           <label className="flex items-start gap-2 text-sm">
-            <input type="checkbox" checked={terms} onChange={(e) => setTerms(e.target.checked)} className="mt-1" />
+            <input type="checkbox" checked={terms} onChange={(e) => { setTouched(true); setTerms(e.target.checked); }} className="mt-1" />
             <span>I agree to the <Link to="/terms" className="font-semibold text-primary">terms</Link> and want to create my account.</span>
           </label>
-          <Button type="submit" className="w-full" busy={busy}>{busy ? "Creating…" : "Sign up"}</Button>
+          {touched && issues.length ? (
+            <ul className="space-y-1 text-xs text-danger">
+              {issues.map((issue) => <li key={issue}>{issue}</li>)}
+            </ul>
+          ) : <p className="text-xs text-muted">Sign up stays off until every required field is valid. Referral code is optional.</p>}
+          <Button type="submit" className="w-full" disabled={!ready} busy={busy}>{busy ? "Creating…" : "Sign up"}</Button>
           <GooglePicker />
           <p className="text-center text-sm">Already have an account? <Link to="/login" className="font-semibold text-primary">Log in</Link></p>
         </form>

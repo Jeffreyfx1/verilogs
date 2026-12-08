@@ -77,7 +77,7 @@ function shopWithReferrer() {
   return data;
 }
 
-const signup = { name: "Bola", email: "bola@verilogs.test", phone: "+2348022222222", password: "password1" };
+const signup = { name: "Bola", email: "bola@verilogs.test", phone: "+2348022222222", password: "password1", confirm: "password1", terms: true as const };
 
 test("registration without a code does not attach a referrer", async () => {
   const before = shopWithReferrer();

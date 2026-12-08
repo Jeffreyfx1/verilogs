@@ -138,7 +138,11 @@ function ResultPage() {
             <p className="text-[11px] font-extrabold uppercase tracking-wide text-[#0c6e8a]">{view.kind}</p>
             <h2 className="mt-1 text-xl font-extrabold">{view.title}</h2>
             <p className="mt-1 text-sm text-muted">{naira(view.amount)} · {view.status}</p>
+            <p className="text-xs text-muted">Order reference {view.orderId}</p>
             {view.createdAt ? <p className="text-xs text-muted">{when(view.createdAt)}</p> : null}
+            {view.kind === "logs" || view.kind === "vpn" ? (
+              <p className="mt-2 text-sm font-semibold">{view.accounts.length ? "Delivery stored for this order." : "No delivery is stored for this order."}</p>
+            ) : null}
           </div>
           {view.accounts.length ? (
             <div className="space-y-2">
@@ -157,7 +161,7 @@ function ResultPage() {
               ))}
             </div>
           ) : null}
-          {view.rawHeld && !view.admin ? <p className="text-sm text-muted">The provider response for this Facebook purchase is stored unchanged and is not shown on this page.</p> : null}
+          {!view.accounts.length && view.note ? <p className="text-sm text-muted">{view.note}</p> : null}
           {view.admin && view.rawHeld ? <AdminDiagnostic view={view} onCopy={copy} /> : null}
           {view.server === "Rent number" && view.status === "waiting" ? (
             <div className="flex flex-wrap gap-2">

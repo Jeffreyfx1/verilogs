@@ -17,6 +17,7 @@ import {
 import { attributeReferral, makeReferralCode } from "@/lib/referral";
 import { uid } from "@/lib/money";
 import { AIRTIME_CLOSED, BILL_CLOSED, SMM_CLOSED, airtimeSalesOpen, isRetiredBill, smmSalesOpen } from "@/lib/purchase-history";
+import { signupIssues } from "@/lib/signup";
 
 export type Draft = { name: string; email: string };
 export type SessionPatch = { userId?: string | null; draft?: Draft | null };
@@ -67,7 +68,7 @@ export function projectShop(doc: Data, userId: string | null, draft: Draft | nul
     sessionUserId: userId,
     googleDraft: draft,
     users: (admin ? clean.users : clean.users.filter((u) => u.id === userId)).map(strip),
-    orders: admin ? clean.orders : clean.orders.filter((o) => o.userId === userId),
+    orders: (admin ? clean.orders : clean.orders.filter((o) => o.userId === userId)).map((order) => presentOrder(order, admin)),
     txns: admin ? clean.txns : clean.txns.filter((t) => t.userId === userId),
     tickets: admin ? clean.tickets : clean.tickets.filter((t) => t.userId === userId),
     notifications: (clean.notifications || []).filter((n) => n.userId === userId),
@@ -83,11 +84,36 @@ export function projectShop(doc: Data, userId: string | null, draft: Draft | nul
   };
 }
 
-export async function registerUser(data: Data, input: { name: string; email: string; phone: string; password: string; referralCode?: string }) {
+/** Customer payloads keep that customer's delivery. Listing text, supplier cost, and logs provider ids stay off it. */
+export function presentOrder(order: Order, admin: boolean): Order {
+  if (admin) return order;
+  const logs = order.category === "logs" || order.category === "vpn";
+  return {
+    ...order,
+    cost: 0,
+    gain: 0,
+    detail: logs ? logsCustomerDetail(order.detail) : order.detail,
+    server: logs ? "" : order.server,
+    providerStatus: logs ? "" : order.providerStatus || "",
+    providerOrderId: logs ? "" : order.providerOrderId,
+  };
+}
+
+function logsCustomerDetail(detail: string) {
+  try {
+    const parsed = JSON.parse(detail) as { quantity?: number };
+    const qty = Math.round(Number(parsed?.quantity) || 0);
+    return qty > 0 ? JSON.stringify({ quantity: qty }) : "";
+  } catch {
+    return "";
+  }
+}
+
+export async function registerUser(data: Data, input: { name: string; email: string; phone: string; password: string; confirm?: string; terms?: boolean; referralCode?: string }) {
+  const invalid = signupIssues(input)[0];
+  if (invalid) return { error: invalid, data };
   const clean = input.email.trim().toLowerCase();
   if (data.users.some((u) => u.email === clean)) return { error: "An account with that email already exists.", data };
-  if (input.password.length < 8) return { error: "Use at least 8 characters.", data };
-  if (input.phone.trim().length < 8) return { error: "Enter a real phone number.", data };
   const taken = new Set(data.users.map((user) => String(user.referralCode || "").toUpperCase()).filter(Boolean));
   const link = attributeReferral({ code: input.referralCode || "", email: clean, users: data.users });
   if (link.error) return { error: link.error, data };
@@ -213,7 +239,7 @@ export function buyProduct(data: Data, userId: string | null, productId: string,
     phone: (extra.phone || "").trim(),
     code: extra.code || "",
     status: extra.status || (number ? "waiting" : "completed"),
-    detail: extra.detail || product.description,
+    detail: extra.detail || (product.category === "logs" || product.category === "vpn" ? "" : product.description),
     cost,
     gain,
     createdAt: new Date().toISOString(),

@@ -4,6 +4,7 @@ import { clampVoiceDuration, decodeComplaintAudio, decodeComplaintImage, isServe
 import { uid } from "@/lib/money";
 import {
   COMPLAINT_CATEGORIES,
+  customerEventNote,
   isComplaintStatus,
   customerStatusLabel,
   type ComplaintAttachment,
@@ -446,7 +447,7 @@ export async function readComplaint(actor: Actor, rawId: string) {
     fromStatus: String(item.from_status || ""),
     toStatus: String(item.to_status || ""),
     actorRole: String(item.actor_role || ""),
-    note: String(item.note || ""),
+    note: customerEventNote(String(item.note || ""), admin),
     createdAt: iso(item.created_at),
   }));
   const mime = String(row.screenshot_mime || "");
@@ -710,15 +711,16 @@ export async function readComplaintFile(actor: Actor, rawId: string) {
   if (!id || !actor.id) return { error: "File not found.", dataUrl: "" };
   const sql = await getSql();
   const rows = await sql.query<Record<string, unknown>>(
-    `select a.mime, a.bytes, c.user_id
+    `select a.mime, a.bytes, c.user_id, coalesce(m.internal, false) as internal
      from shop_complaint_attachments a
      join shop_complaints c on c.id = a.complaint_id
+     left join shop_complaint_messages m on m.id = a.message_id
      where a.id = $1`,
     [id],
   );
   const row = rows[0];
   if (!row) return { error: "File not found.", dataUrl: "" };
-  if (actor.role !== "admin" && String(row.user_id || "") !== actor.id) return { error: "File not found.", dataUrl: "" };
+  if (actor.role !== "admin" && (String(row.user_id || "") !== actor.id || flag(row.internal))) return { error: "File not found.", dataUrl: "" };
   const mime = String(row.mime || "");
   const b64 = bytesToBase64(row.bytes);
   if (!isServedComplaintMime(mime) || !b64) return { error: "File not found.", dataUrl: "" };
