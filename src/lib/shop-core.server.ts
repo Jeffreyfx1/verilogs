@@ -1541,7 +1541,7 @@ export async function openPurchase(orderId: string, refresh: boolean) {
   if (!me) return { error: "Sign in first.", view: null };
   let order = doc.orders.find((item) => item.id === orderId);
   if (!order || (order.userId !== me.id && me.role !== "admin")) return { error: "That purchase was not found on this account.", view: null };
-  const { messagesFrom, pullProviderSms, readFulfilment, saveFulfilmentMessages } = await import("@/lib/fulfilment.server");
+  const { messagesFrom, pullProviderSms, readFulfilment, saveFulfilmentMessages, markNeedsDelivery } = await import("@/lib/fulfilment.server");
   const { mergeMessages, purchaseView } = await import("@/lib/fulfilment");
   const { mergeStoredDelivery } = await import("@/lib/purchase-history");
   const row = await readFulfilment(orderId).catch(() => null);
@@ -1579,11 +1579,14 @@ export async function openPurchase(orderId: string, refresh: boolean) {
     await saveDoc(next);
     if (row) await saveFulfilmentMessages(current.id, messages, { phone: current.phone, status: current.status }).catch(() => undefined);
   }
+  const mergedDelivery = mergeStoredDelivery(current.delivery || "", row?.delivery || "");
+  const logsLike = current.category === "logs" || current.category === "vpn";
+  if (row && logsLike && current.status === "completed" && !mergedDelivery) await markNeedsDelivery(current.id).catch(() => undefined);
   const view = purchaseView({
     ...current,
     country: current.country || row?.country || "",
     service: current.service || row?.service || "",
-    delivery: mergeStoredDelivery(current.delivery || "", row?.delivery || ""),
+    delivery: mergedDelivery,
     providerOrderId: current.providerOrderId || row?.provider_ref || "",
   }, messages, { admin: me.role === "admin" });
   return { error: null as string | null, view };

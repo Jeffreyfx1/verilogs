@@ -34,6 +34,7 @@ export type HistoryOrder = {
   server?: string;
   network?: string;
   detail?: string;
+  delivery?: string;
   providerStatus?: string;
   providerOrderId?: string;
   refillId?: string;
@@ -134,7 +135,7 @@ export function listPurchases<T extends HistoryOrder>(orders: T[], input: { user
     .filter((order) => matchesHistoryFilter(order.category, input.filter))
     .filter((order) => {
       if (!q) return true;
-      return [order.title, order.category, purchaseTypeLabel(order.category), order.status, order.phone, order.code, order.server, order.network, order.detail, order.providerStatus]
+      return [order.title, order.category, purchaseTypeLabel(order.category), order.status, order.phone, order.code, order.delivery, order.server, order.network, order.detail, order.providerStatus]
         .join(" ")
         .toLowerCase()
         .includes(q);
@@ -153,6 +154,8 @@ export function purchaseStatusLabel(order: {
   category: string;
   providerStatus?: string;
   code?: string;
+  delivery?: string;
+  providerOrderId?: string;
   expiresAt?: string;
 }, _now = Date.now()) {
   const provider = order.providerStatus || "";
@@ -165,7 +168,10 @@ export function purchaseStatusLabel(order: {
   if (/^(expired|timeout)$/i.test(provider)) return "Expired";
   if (/^(cancelled|canceled|banned)$/i.test(provider)) return "Cancelled";
   if (/fail/i.test(provider) && order.status !== "completed" && order.status !== "received") return "Failed";
-  if (order.status === "completed") return "Completed";
+  if (order.status === "completed") {
+    if ((order.category === "logs" || order.category === "vpn") && !verifiedDeliveryText(order)) return "Delivery needs support";
+    return "Completed";
+  }
   if (order.status === "received" || order.code) return numberLike ? "OTP received" : "Completed";
   if (numberLike) return "Waiting for SMS";
   if (order.status === "waiting") return "Processing";

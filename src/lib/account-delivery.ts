@@ -1,7 +1,11 @@
 /** Labels for a delivered Logs or VPN account. Labels come from the listing format or from names the provider already returned. */
 
+import { FACEBOOK_INFO_HEADING, FACEBOOK_INFO_NOTE, isFacebookAccount, parseFacebookAccounts } from "@/lib/facebook-account";
+
 export type AccountField = { label: string; value: string };
-export type ParsedAccount = { fields: AccountField[] };
+export type AccountGuide = { heading: string; note: string; links: string[] };
+export type AccountGap = { label: string; reason: "absent" | "unlabelled" };
+export type ParsedAccount = { fields: AccountField[]; layout?: "facebook"; guide?: AccountGuide; gaps?: AccountGap[] };
 
 const SINK = /cookie|url|link|token|session|extra|raw|2fa|recovery/i;
 
@@ -23,6 +27,11 @@ export function formatLabels(text: string): string[] {
 export function parseAccountDelivery(raw: string, hint = ""): ParsedAccount[] {
   const text = String(raw || "").trim();
   if (!text) return [];
+  if (isFacebookAccount(hint)) {
+    const facebook = parseFacebookAccounts(text, hint);
+    if (facebook.length) return facebook;
+    return [{ fields: [], layout: "facebook", guide: { heading: FACEBOOK_INFO_HEADING, note: FACEBOOK_INFO_NOTE, links: [] }, gaps: [] }];
+  }
   if (text.startsWith("{") || text.startsWith("[")) {
     try {
       const parsed = fromJson(JSON.parse(text));
@@ -35,11 +44,72 @@ export function parseAccountDelivery(raw: string, hint = ""): ParsedAccount[] {
   return text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).map((line) => fieldsForLine(line, labels));
 }
 
+/** Customer and history views keep labelled fields only. An unlabelled line stays in the admin diagnostic, not here. */
+export function customerAccounts(accounts: ParsedAccount[]): ParsedAccount[] {
+  return accounts.flatMap((account) => {
+    const fields = account.fields.filter((field) => field.label !== "Additional Information" && field.value);
+    const gaps = account.gaps || [];
+    if (!fields.length && !gaps.length) return [];
+    return [{ ...account, fields }];
+  });
+}
+
+/** Listing lines the parser needs. Quantity JSON stays. Admin notes and the rest of the listing do not. */
+export function deliveryFormatHint(detail: string) {
+  const text = String(detail || "");
+  const trimmed = text.trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed) as { quantity?: unknown };
+      const qty = Math.round(Number(parsed?.quantity) || 0);
+      return qty > 0 ? JSON.stringify({ quantity: qty }) : "";
+    } catch {
+      /* Not quantity JSON. */
+    }
+  }
+  const kept: string[] = [];
+  let capture = false;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (/\binternal\s+note\b|\badmin\s+note\b/i.test(line)) {
+      capture = false;
+      continue;
+    }
+    if (/\bstep\s+\d+\b|\bkey features\b|\bimportant notes\b/i.test(line)) {
+      capture = false;
+      continue;
+    }
+    if (/account\s*format/i.test(line) || /^format\s*[:\-–]/i.test(line)) {
+      capture = true;
+      kept.push(line);
+      continue;
+    }
+    if (capture && /^or$/i.test(line)) {
+      kept.push("OR");
+      continue;
+    }
+    if (capture && formatLine(line)) {
+      kept.push(line);
+      continue;
+    }
+    if (capture) capture = false;
+  }
+  return kept.join("\n");
+}
+
 export function hideSupplier(value: string, supplier = "") {
   let text = String(value || "");
   const names = [supplier, "AccsZone"].map((name) => name.trim()).filter((name) => name.length > 2);
   for (const name of names) text = text.replace(new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "ig"), "");
   return text.replace(/\s{2,}/g, " ").replace(/\s+([|·])/g, " $1").trim();
+}
+
+function formatLine(line: string) {
+  if (line.length > 240 || line.includes("@") || /^https?:/i.test(line)) return false;
+  const parts = line.split(/\s:\s|:/).map((part) => part.trim()).filter(Boolean);
+  return parts.length >= 2 && parts.every((part) => /[a-z]/i.test(part) && !part.includes("@") && part.length <= 40);
 }
 
 function labelsFrom(chunk: string) {

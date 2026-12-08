@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { formatLabels, hideSupplier, parseAccountDelivery } from "./account-delivery.ts";
+import { customerAccounts, deliveryFormatHint, formatLabels, hideSupplier, parseAccountDelivery } from "./account-delivery.ts";
 
 const hint = "Ready to use. Account format: TikTok Username : Account Password : Recovery Email : Email Password : Profile URL";
 
@@ -37,4 +37,17 @@ test("cookies stay on the last named field and other shapes are kept", () => {
 test("supplier names are removed from customer text only", () => {
   assert.equal(hideSupplier("AccsZone TikTok | Ready", "AccsZone"), "TikTok | Ready");
   assert.equal(hideSupplier("ada:secret"), "ada:secret");
+});
+
+test("customer views drop unlabelled lines and format hints drop admin notes", () => {
+  const raw = parseAccountDelivery("ada:secret:extra", "Account format: Username : Password");
+  assert.equal(raw[0]?.fields[0]?.label, "Additional Information");
+  assert.equal(customerAccounts(raw).length, 0);
+  const labelled = parseAccountDelivery("ada:secret", "Account format: Username : Password");
+  assert.equal(customerAccounts(labelled)[0]?.fields[1]?.value, "secret");
+  const hint = "USA Facebook accounts\nAccount format:\nFacebook Email : Facebook Password : Email Password\nOR\nUID : Facebook Password : 2FA\nStep 1: open the site\nINTERNAL NOTE do not show\nVisit https://example.test";
+  assert.equal(deliveryFormatHint(hint), "Account format:\nFacebook Email : Facebook Password : Email Password\nOR\nUID : Facebook Password : 2FA");
+  assert.equal(deliveryFormatHint("ADMIN NOTE shared listing"), "");
+  assert.equal(deliveryFormatHint(JSON.stringify({ quantity: 2, note: "hidden note" })), JSON.stringify({ quantity: 2 }));
+  assert.equal(deliveryFormatHint(""), "");
 });

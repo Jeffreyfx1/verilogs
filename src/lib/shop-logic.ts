@@ -16,7 +16,8 @@ import {
 } from "@/lib/catalog";
 import { attributeReferral, makeReferralCode } from "@/lib/referral";
 import { uid } from "@/lib/money";
-import { AIRTIME_CLOSED, BILL_CLOSED, SMM_CLOSED, airtimeSalesOpen, isRetiredBill, smmSalesOpen } from "@/lib/purchase-history";
+import { deliveryFormatHint } from "@/lib/account-delivery";
+import { AIRTIME_CLOSED, BILL_CLOSED, SMM_CLOSED, airtimeSalesOpen, isRetiredBill, smmSalesOpen, verifiedDeliveryText } from "@/lib/purchase-history";
 import { signupIssues } from "@/lib/signup";
 
 export type Draft = { name: string; email: string };
@@ -92,21 +93,13 @@ export function presentOrder(order: Order, admin: boolean): Order {
     ...order,
     cost: 0,
     gain: 0,
-    detail: logs ? logsCustomerDetail(order.detail) : order.detail,
+    detail: logs ? deliveryFormatHint(order.detail) : order.detail,
     server: logs ? "" : order.server,
     providerStatus: logs ? "" : order.providerStatus || "",
     providerOrderId: logs ? "" : order.providerOrderId,
+    code: logs ? "" : order.code,
+    delivery: logs ? verifiedDeliveryText(order) : order.delivery,
   };
-}
-
-function logsCustomerDetail(detail: string) {
-  try {
-    const parsed = JSON.parse(detail) as { quantity?: number };
-    const qty = Math.round(Number(parsed?.quantity) || 0);
-    return qty > 0 ? JSON.stringify({ quantity: qty }) : "";
-  } catch {
-    return "";
-  }
 }
 
 export async function registerUser(data: Data, input: { name: string; email: string; phone: string; password: string; confirm?: string; terms?: boolean; referralCode?: string }) {

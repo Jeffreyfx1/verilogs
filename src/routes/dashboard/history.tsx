@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { createFileRoute, Link, useRouterState } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { BtnSpinner } from "@/components/ui";
+import { customerAccounts, parseAccountDelivery } from "@/lib/account-delivery";
 import { naira, when } from "@/lib/money";
 import { historyFilterFromHash, listPurchases, orderQuantity, pagePurchases, purchaseStatusLabel, purchaseTypeLabel, verifiedDeliveryText, type HistoryFilter } from "@/lib/purchase-history";
 import { useStore } from "@/lib/store";
@@ -19,7 +20,8 @@ const FILTERS: Array<[HistoryFilter, string]> = [
   ["other", "Other products"],
 ];
 
-function statusClass(status: string) {
+function statusClass(status: string, label: string) {
+  if (label === "Delivery needs support") return "bg-amber-50 text-amber-800";
   if (status === "refunded") return "bg-red-50 text-red-700";
   if (status === "waiting") return "bg-amber-50 text-amber-800";
   if (status === "received" || status === "completed") return "bg-emerald-50 text-emerald-800";
@@ -62,11 +64,11 @@ function HistoryPage() {
               <p className="shrink-0 font-extrabold">{naira(order.amount)}</p>
             </div>
             <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-              <span className={`rounded-full px-2 py-1 font-bold ${statusClass(order.status)}`}>{purchaseStatusLabel(order)}</span>
+              <span className={`rounded-full px-2 py-1 font-bold ${statusClass(order.status, purchaseStatusLabel(order))}`}>{purchaseStatusLabel(order)}</span>
               <span className="text-muted">{when(order.createdAt)}</span>
               <span className="text-muted">Qty {orderQuantity(order.detail || "")}</span>
             </div>
-            <p className="mt-2 break-words text-xs leading-relaxed text-muted">{orderSummary(order)}</p>
+            {order.category === "logs" || order.category === "vpn" ? <LogsDelivery order={order} /> : <p className="mt-2 break-words text-xs leading-relaxed text-muted">{orderSummary(order)}</p>}
             <Link to="/purchase-result/$orderId" params={{ orderId: order.id }} className="mt-2 inline-block text-xs font-extrabold text-primary">Open delivery</Link>
             {order.category === "smm" && order.refillAvailable && order.providerOrderId && order.status !== "refunded" ? (
               <button
@@ -97,8 +99,28 @@ function HistoryPage() {
 }
 
 function orderSummary(order: { category?: string; delivery?: string; code?: string; providerOrderId?: string; server?: string; network?: string; phone?: string; providerStatus?: string }) {
-  if (order.category === "logs" || order.category === "vpn") {
-    return verifiedDeliveryText(order) ? "Delivery is stored on this order." : "No delivery is stored on this order.";
-  }
   return [order.server, order.network, order.phone, order.code ? `code ${order.code}` : "", order.providerStatus].filter(Boolean).join(" · ");
+}
+
+function LogsDelivery({ order }: { order: { title?: string; service?: string; detail?: string; category?: string; delivery?: string; code?: string; providerOrderId?: string } }) {
+  const text = verifiedDeliveryText(order);
+  if (!text) return <p className="mt-2 text-xs leading-relaxed text-muted">No delivery is stored on this order. Contact support and quote the order reference.</p>;
+  const accounts = customerAccounts(parseAccountDelivery(text, `${order.title || ""}\n${order.service || ""}\n${order.detail || ""}`));
+  const fields = accounts.flatMap((account) => account.fields);
+  if (!fields.length) return <p className="mt-2 text-xs leading-relaxed text-muted">This delivery could not be labelled. Contact support and quote the order reference. Nothing was invented.</p>;
+  return (
+    <div className="mt-2 space-y-1">
+      {accounts.map((account, index) => (
+        <dl key={index} className="space-y-1">
+          {account.fields.map((field) => (
+            <div key={`${field.label}-${field.value}`}>
+              <dt className="text-xs text-muted">{field.label}</dt>
+              <dd className="break-all text-xs font-semibold">{field.value}</dd>
+            </div>
+          ))}
+        </dl>
+      ))}
+      {accounts.some((account) => account.gaps?.length) ? <p className="text-xs text-muted">Some fields were not included. Nothing was invented to fill them.</p> : null}
+    </div>
+  );
 }

@@ -54,6 +54,10 @@ test("filters and search cover logs, vpn, numbers and other products", () => {
   assert.equal(purchaseStatusLabel({ status: "waiting", category: "rent", expiresAt: "2020-01-01T00:00:00.000Z" }), "Waiting for SMS");
   assert.equal(purchaseStatusLabel({ status: "waiting", category: "usa", providerStatus: "expired" }), "Expired");
   assert.equal(purchaseStatusLabel({ status: "received", category: "numbers", code: "1234" }), "OTP received");
+  assert.equal(purchaseStatusLabel({ status: "completed", category: "logs", delivery: "" }), "Delivery needs support");
+  assert.equal(purchaseStatusLabel({ status: "completed", category: "logs", delivery: "user:pass" }), "Completed");
+  assert.equal(purchaseStatusLabel({ status: "completed", category: "vpn", code: "az-1", providerOrderId: "az-1" }), "Delivery needs support");
+  assert.equal(purchaseStatusLabel({ status: "completed", category: "logs", delivery: "", code: "legacy", providerOrderId: "az-1" }), "Completed");
 });
 
 test("airtime and SMM sales stay closed and bill categories cannot be bought", () => {

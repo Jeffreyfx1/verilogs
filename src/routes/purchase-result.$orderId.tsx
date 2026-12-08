@@ -141,12 +141,14 @@ function ResultPage() {
             <p className="text-xs text-muted">Order reference {view.orderId}</p>
             {view.createdAt ? <p className="text-xs text-muted">{when(view.createdAt)}</p> : null}
             {view.kind === "logs" || view.kind === "vpn" ? (
-              <p className="mt-2 text-sm font-semibold">{view.accounts.length ? "Delivery stored for this order." : "No delivery is stored for this order."}</p>
+              <p className="mt-2 text-sm font-semibold">{view.accounts.some((account) => account.fields.length) ? "Delivery stored for this order." : "No labelled delivery is stored for this order."}</p>
             ) : null}
           </div>
-          {view.accounts.length ? (
-            <div className="space-y-2">
-              {view.accounts.map((account, index) => (
+          {view.accounts.some((account) => account.fields.length || account.gaps?.length) ? (
+            <div className="space-y-4">
+              {view.accounts.map((account, index) => account.layout === "facebook" ? (
+                <FacebookDelivery key={index} account={account} onCopy={copy} />
+              ) : (
                 <div key={index} className="space-y-2">
                   {account.fields.map((field) => (
                     <div key={`${field.label}-${field.value}`} className="rounded-xl bg-paper px-3 py-2">
@@ -161,8 +163,8 @@ function ResultPage() {
               ))}
             </div>
           ) : null}
-          {!view.accounts.length && view.note ? <p className="text-sm text-muted">{view.note}</p> : null}
-          {view.admin && view.rawHeld ? <AdminDiagnostic view={view} onCopy={copy} /> : null}
+          {!view.accounts.some((account) => account.fields.length) && view.note ? <p className="text-sm text-muted">{view.note}</p> : null}
+          {view.admin && (view.delivery.length > 0 || view.detail) ? <AdminDiagnostic view={view} onCopy={copy} /> : null}
           {view.server === "Rent number" && view.status === "waiting" ? (
             <div className="flex flex-wrap gap-2">
               <button type="button" className="rounded-xl border border-line px-3 py-2 text-sm font-extrabold" disabled={!!acting} onClick={() => void rentAct("cancel")}>{acting === "cancel" ? "Cancelling…" : "Cancel rental"}</button>
@@ -182,7 +184,9 @@ function AdminDiagnostic({ view, onCopy }: { view: View; onCopy: (value: string,
       <div className="flex items-start justify-between gap-3">
         <div>
           <p className="text-xs font-extrabold">Admin only · original provider response</p>
-          <p className="mt-1 text-xs text-muted">Stored account text, unmodified. AccsZone sends each account as one string. Verilogs keeps those strings separated by a new line. This block is not written to logs.</p>
+          <p className="mt-1 text-xs text-muted">Stored account text, unmodified. This block is not shown to the customer.</p>
+          {view.reference ? <p className="mt-1 text-xs text-muted">Provider reference {view.reference}</p> : null}
+          {view.server ? <p className="text-xs text-muted">Server {view.server}</p> : null}
         </div>
         {response ? <button type="button" className="shrink-0 text-xs font-extrabold text-primary" onClick={() => void onCopy(response, "Provider response")}>Copy</button> : null}
       </div>
@@ -197,6 +201,50 @@ function AdminDiagnostic({ view, onCopy }: { view: View; onCopy: (value: string,
         </div>
       ) : null}
     </section>
+  );
+}
+
+function FacebookDelivery({ account, onCopy }: { account: View["accounts"][number]; onCopy: (value: string, label: string) => void }) {
+  return (
+    <div className="space-y-3">
+      {account.fields.length ? (
+        <div className="space-y-2">
+          {account.fields.map((field) => (
+            <div key={field.label} className="rounded-xl bg-paper px-3 py-2">
+              <div className="flex items-start justify-between gap-3">
+                <p className="text-xs font-extrabold">{field.label}</p>
+                <button type="button" className="shrink-0 text-xs font-extrabold text-primary" onClick={() => void onCopy(field.value, field.label)}>Copy</button>
+              </div>
+              <p className={`mt-1 break-all font-semibold ${field.label === "User ID (Login ID)" || field.label === "Linked Email" ? "text-primary underline" : ""}`}>{field.value}</p>
+            </div>
+          ))}
+        </div>
+      ) : null}
+      {account.gaps?.length ? (
+        <div className="space-y-2">
+          {account.gaps.map((gap) => (
+            <div key={gap.label} className="rounded-xl border border-dashed border-line px-3 py-2">
+              <p className="text-xs font-extrabold">{gap.label}</p>
+              <p className="mt-1 text-sm text-muted">{gap.reason === "absent" ? "Not included in this provider response." : "Not placed. The provider response did not label this field clearly enough to match it."}</p>
+            </div>
+          ))}
+          <p className="text-sm text-muted">This delivery did not include every account field. Nothing was invented to fill the gap.</p>
+        </div>
+      ) : null}
+      {account.guide ? (
+        <section className="space-y-2 rounded-xl border border-line bg-paper px-3 py-3">
+          <p className="text-sm font-extrabold">{account.guide.heading}</p>
+          {account.guide.links.length ? (
+            <div className="space-y-1">
+              {account.guide.links.map((link) => (
+                <a key={link} href={link} target="_blank" rel="noreferrer" className="block break-all font-semibold text-primary underline">{link}</a>
+              ))}
+            </div>
+          ) : null}
+          <p className="text-sm leading-5 text-muted">{account.guide.note}</p>
+        </section>
+      ) : null}
+    </div>
   );
 }
 

@@ -68,6 +68,16 @@ export async function readFulfilment(orderId: string) {
   return rows[0] || null;
 }
 
+/** Flag a stored row that has no delivery text. Does not create a row and does not write credentials. */
+export async function markNeedsDelivery(orderId: string) {
+  const sql = await getSql();
+  await sql.query(
+    `update shop_fulfilments set status = 'needs_delivery', updated_at = $2
+     where order_id = $1 and delivery = '' and status <> 'needs_delivery'`,
+    [orderId, new Date().toISOString()],
+  );
+}
+
 export function messagesFrom(raw: string): SmsMessage[] {
   try {
     const parsed = JSON.parse(raw || "[]") as SmsMessage[];
