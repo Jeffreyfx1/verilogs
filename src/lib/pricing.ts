@@ -31,19 +31,51 @@ export type FixedProfits = {
   general: number;
   airtime: number;
   data: number;
+  number: number;
+  logs: number;
+  rent: number;
 };
 
-export const DEFAULT_PROFITS: FixedProfits = { general: 1500, airtime: 300, data: 300 };
+export const DEFAULT_PROFITS: FixedProfits = {
+  general: 1500,
+  airtime: 300,
+  data: 300,
+  number: 1500,
+  logs: 2000,
+  rent: 1500,
+};
 
 export function profitsOf(input: Partial<FixedProfits> | null | undefined): FixedProfits {
   return {
     general: moneyOr(input?.general, DEFAULT_PROFITS.general),
     airtime: moneyOr(input?.airtime, DEFAULT_PROFITS.airtime),
     data: moneyOr(input?.data, DEFAULT_PROFITS.data),
+    number: moneyOr(input?.number, DEFAULT_PROFITS.number),
+    logs: moneyOr(input?.logs, DEFAULT_PROFITS.logs),
+    rent: moneyOr(input?.rent, DEFAULT_PROFITS.rent),
   };
 }
 
+export function profitsFromSettings(settings?: {
+  generalProfit?: number | null;
+  airtimeProfit?: number | null;
+  dataProfit?: number | null;
+  numberProfit?: number | null;
+  logsProfit?: number | null;
+  rentProfit?: number | null;
+} | null) {
+  return profitsOf({
+    general: settings?.generalProfit,
+    airtime: settings?.airtimeProfit,
+    data: settings?.dataProfit,
+    number: settings?.numberProfit,
+    logs: settings?.logsProfit,
+    rent: settings?.rentProfit,
+  });
+}
+
 function moneyOr(value: unknown, fallback: number) {
+  if (value == null || value === "") return fallback;
   const n = Number(value);
   if (!Number.isFinite(n) || n < 0) return fallback;
   return Math.round(n);
@@ -53,6 +85,9 @@ export function profitFor(category: string, profits: FixedProfits = DEFAULT_PROF
   const name = String(category || "").toLowerCase();
   if (name === "airtime") return profits.airtime;
   if (name === "data") return profits.data;
+  if (name === "logs" || name === "vpn") return profits.logs;
+  if (name === "rent") return profits.rent;
+  if (name === "number" || name === "numbers" || name === "usa") return profits.number;
   return profits.general;
 }
 

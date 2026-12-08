@@ -1,5 +1,5 @@
 import { extractCatalog, MAJOR_SERVICES, serviceAllowed, type ParsedItem } from "@/lib/categorize";
-import { customerPrice, pricingOf, profitsOf, type PricingSettings } from "@/lib/pricing";
+import { customerPrice, pricingOf, profitsFromSettings, type PricingSettings } from "@/lib/pricing";
 import { uid } from "@/lib/money";
 import type { Category } from "@/lib/categorize";
 
@@ -188,6 +188,9 @@ export type Settings = {
   generalProfit: number;
   airtimeProfit: number;
   dataProfit: number;
+  numberProfit: number;
+  logsProfit: number;
+  rentProfit: number;
   referralEnabled: boolean;
   referralReward: number;
   referralMinPurchase: number;
@@ -244,6 +247,9 @@ export function defaultSettings(): Settings {
     generalProfit: 1500,
     airtimeProfit: 300,
     dataProfit: 300,
+    numberProfit: 1500,
+    logsProfit: 2000,
+    rentProfit: 1500,
     referralEnabled: true,
     referralReward: 100,
     referralMinPurchase: 0,
@@ -345,6 +351,9 @@ export function normalizeData(input: Partial<Data> | null | undefined): Data {
       generalProfit: moneySetting(incoming?.generalProfit, base.generalProfit),
       airtimeProfit: moneySetting(incoming?.airtimeProfit, base.airtimeProfit),
       dataProfit: moneySetting(incoming?.dataProfit, base.dataProfit),
+      numberProfit: moneySetting(incoming?.numberProfit, base.numberProfit),
+      logsProfit: moneySetting(incoming?.logsProfit, base.logsProfit),
+      rentProfit: moneySetting(incoming?.rentProfit, base.rentProfit),
       referralEnabled: incoming?.referralEnabled !== false,
       referralReward: moneySetting(incoming?.referralReward, base.referralReward),
       referralMinPurchase: moneySetting(incoming?.referralMinPurchase, base.referralMinPurchase),
@@ -473,7 +482,7 @@ export function quoteProduct(product: Product, doc: Pick<Data, "providers" | "se
   const fixed = provider.operatorPrices?.[operator];
   if (fixed && fixed > 0 && !product.variable) return { ...product, price: Math.round(fixed) };
   if (!(product.cost > 0) || product.variable) return product;
-  const profits = profitsOf({ general: doc.settings.generalProfit, airtime: doc.settings.airtimeProfit, data: doc.settings.dataProfit });
+  const profits = profitsFromSettings(doc.settings);
   const quote = customerPrice({
     cost: product.cost,
     currency: provider.currency,
@@ -657,7 +666,7 @@ export function applyImportSlice(
       currency: provider.currency,
       usdRate: provider.usdRate || data.settings.usdNgn,
       category: item.category,
-      profits: profitsOf({ general: data.settings.generalProfit, airtime: data.settings.airtimeProfit, data: data.settings.dataProfit }),
+      profits: profitsFromSettings(data.settings),
     }).price;
     const existing = byExternal.get(item.externalId);
     if (existing) {

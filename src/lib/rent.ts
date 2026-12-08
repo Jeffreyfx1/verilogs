@@ -3,22 +3,36 @@
 export type RentCountry = { slug: string; name: string; iso: string; prefix: string };
 export type RentOffer = { country: string; service: string; operator: string; kind: "activation" | "hosting"; priceUsd: number; stock: number; rate?: number | null };
 
-export type RentPricing = { usdNgn: number; marginPerUsd: number; marginEnabled: boolean };
+export type RentPricing = { usdNgn: number; marginPerUsd: number; marginEnabled: boolean; profit?: number | null };
 
-/** Naira charge = provider USD × (Rent Number rate + margin per USD). The margin is skipped when it is off. */
+export const DEFAULT_RENT_PROFIT = 1500;
+
+/** One fixed profit. A missing profit uses the Rent Number default. Zero is an explicit setting. */
+export function rentProfitAmount(pricing: { profit?: number | null }) {
+  if (pricing.profit == null || pricing.profit === ("" as unknown)) return DEFAULT_RENT_PROFIT;
+  const profit = Number(pricing.profit);
+  if (!Number.isFinite(profit) || profit < 0) return DEFAULT_RENT_PROFIT;
+  return Math.round(profit);
+}
+
+/** Naira charge = converted provider USD cost + one Rent Number profit. The old per-USD margin is not added. */
 export function rentCharge(priceUsd: number, pricing: RentPricing): number | null {
+  const cost = rentCostNgn(priceUsd, pricing);
+  if (cost == null) return null;
+  return cost + rentProfitAmount(pricing);
+}
+
+export function rentCostNgn(priceUsd: number, pricing: Pick<RentPricing, "usdNgn">): number | null {
   const usd = Number(priceUsd);
   const rate = Number(pricing.usdNgn);
   if (!(usd > 0) || !(rate > 0)) return null;
-  const margin = pricing.marginEnabled ? Math.max(0, Number(pricing.marginPerUsd) || 0) : 0;
-  return Math.round(usd * (rate + margin));
+  return Math.round(usd * rate);
 }
 
 export function effectiveRentRate(pricing: RentPricing): number | null {
   const rate = Number(pricing.usdNgn);
   if (!(rate > 0)) return null;
-  const margin = pricing.marginEnabled ? Math.max(0, Number(pricing.marginPerUsd) || 0) : 0;
-  return rate + margin;
+  return rate;
 }
 
 export function rentServiceLabel(service: string, label?: string) {
@@ -160,4 +174,75 @@ export function parseFiveSimProducts(body: unknown, country: string, operator = 
 export function fiveSimBuyUrl(offer: Pick<RentOffer, "kind" | "country" | "operator" | "service">) {
   const mode = offer.kind === "hosting" ? "hosting" : "activation";
   return `https://5sim.net/v1/user/buy/${mode}/${offer.country}/${offer.operator}/${offer.service}`;
+}
+
+const RENT_UNCONFIRMED = "The number service did not confirm the rental. The wallet was not charged. It is held for reconciliation and will not be purchased again.";
+const RENT_REFUSED = "The number service refused the order. The wallet was not charged.";
+
+export type RentBuyResult =
+  | { outcome: "success"; phone: string; id: string; status: string; expires: string }
+  | { outcome: "refused"; error: string }
+  | { outcome: "uncertain"; error: string };
+
+function htmlBody(text: string) {
+  return /<!doctype|<html|cloudflare|cf-ray|cf-browser/i.test(text);
+}
+
+function safeRentRefusal(message: string) {
+  const raw = message.trim();
+  if (!raw || htmlBody(raw) || /5sim|https?:\/\/|bearer|api[_-]?key|cloudflare/i.test(raw)) return RENT_REFUSED;
+  if (/no free phones|no numbers|not enough/i.test(raw)) return "No numbers are free for that option right now. Try another. Nothing was charged.";
+  if (/\bbalance\b|\bfunds\b|not enough money/i.test(raw)) return "The number service wallet is empty. Nothing was charged.";
+  if (/bad country|bad operator|bad product|not found/i.test(raw)) return "That country or service is not available. Nothing was charged.";
+  return RENT_REFUSED;
+}
+
+/** A buy response is success only when the provider returned a phone and a numeric order id. HTML is never success. */
+export function classifyRentProviderBody(status: number, ok: boolean, text: string): RentBuyResult {
+  const body = String(text || "");
+  if (htmlBody(body)) return { outcome: "uncertain", error: RENT_UNCONFIRMED };
+  let json: Record<string, unknown> | null = null;
+  if (body.trim()) {
+    try {
+      const parsed = JSON.parse(body);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) json = parsed as Record<string, unknown>;
+    } catch {
+      json = null;
+    }
+  }
+  if (!json) return { outcome: "uncertain", error: RENT_UNCONFIRMED };
+  const phone = typeof json.phone === "string" ? json.phone.trim() : "";
+  const id = json.id == null || json.id === "" ? "" : String(json.id).trim();
+  if (ok && status > 0 && status < 500 && phone && /^\d+$/.test(id)) {
+    return {
+      outcome: "success",
+      phone,
+      id,
+      status: typeof json.status === "string" && json.status.trim() ? json.status : "PENDING",
+      expires: typeof json.expires === "string" ? json.expires : "",
+    };
+  }
+  const message = String(json.message || json.error || "");
+  if (status >= 400 && status < 500) return { outcome: "refused", error: safeRentRefusal(message) };
+  return { outcome: "uncertain", error: RENT_UNCONFIRMED };
+}
+
+export function rentPurchaseDecision(result: RentBuyResult) {
+  if (result.outcome === "success") return { chargeWallet: true, createOrder: true, key: "completed" as const };
+  if (result.outcome === "uncertain") return { chargeWallet: false, createOrder: false, key: "needs_review" as const };
+  return { chargeWallet: false, createOrder: false, key: "failed" as const };
+}
+
+/** One request. A timeout, HTML page, or 5xx is not sent again. */
+export async function requestRentBuy(url: string, apiKey: string, fetchImpl: typeof fetch = fetch): Promise<RentBuyResult> {
+  const res = await fetchImpl(url, {
+    headers: { Authorization: "Bearer " + apiKey, Accept: "application/json", "User-Agent": "Verilogs/1.0" },
+    signal: AbortSignal.timeout(20000),
+  });
+  const text = await res.text();
+  return classifyRentProviderBody(res.status, res.ok, text);
+}
+
+export function retainRentAttempt(error: string) {
+  return /already processing|reconciliation|reconciled/i.test(error);
 }

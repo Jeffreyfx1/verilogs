@@ -12,6 +12,7 @@ type Desk = Awaited<ReturnType<typeof rentDesk>>;
 
 function RentAdmin() {
   const allOrders = useStore((s) => s.orders);
+  const rentProfit = useStore((s) => s.settings.rentProfit);
   const orders = useMemo(() => allOrders.filter((order) => order.server === "Rent number"), [allOrders]);
   const users = useStore((s) => s.users);
   const [desk, setDesk] = useState<Desk | null>(null);
@@ -188,22 +189,13 @@ function RentAdmin() {
       </section>
       <section className="rounded-2xl border border-line bg-card p-4 text-sm">
         <h2 className="text-lg font-extrabold">Pricing settings</h2>
-        <p className="mt-1 text-muted">Used only for Rent Number. Number Server 1, 2, and 3 keep their own rates.</p>
-        <div className="mt-3 grid gap-3 sm:grid-cols-2">
-          <label className="block">
-            <span className="font-bold">USD exchange rate (NGN)</span>
-            <input className="mt-1 w-full rounded-xl border border-line bg-paper px-3 py-2" inputMode="decimal" value={rate} onChange={(event) => setRate(event.target.value.replace(/[^\d.]/g, ""))} />
-          </label>
-          <label className="block">
-            <span className="font-bold">Margin per USD (NGN)</span>
-            <input className="mt-1 w-full rounded-xl border border-line bg-paper px-3 py-2" inputMode="decimal" value={margin} onChange={(event) => setMargin(event.target.value.replace(/[^\d.]/g, ""))} />
-          </label>
-        </div>
-        <label className="mt-3 flex items-center gap-2 font-bold">
-          <input type="checkbox" checked={marginOn} onChange={(event) => setMarginOn(event.target.checked)} />
-          Apply margin
+        <p className="mt-1 text-muted">Used only for Rent Number. Number Server 1, 2, and 3 keep their own rates. The customer price is the provider dollar cost converted at this rate, plus the Rent Number profit once. The old per-dollar margin is not added.</p>
+        <label className="mt-3 block">
+          <span className="font-bold">USD exchange rate (NGN)</span>
+          <input className="mt-1 w-full rounded-xl border border-line bg-paper px-3 py-2" inputMode="decimal" value={rate} onChange={(event) => setRate(event.target.value.replace(/[^\d.]/g, ""))} />
         </label>
-        <p className="mt-2">Current effective conversion: {effective ? `${naira(effective)} per USD` : "Not set"}</p>
+        <p className="mt-2">Conversion: {effective ? `${naira(effective)} per USD` : "Not set"}</p>
+        <p className="mt-1">Rent Number profit: {naira(rentProfit ?? 1500)} per successful rental. Change it in Product pricing. It is not added again here.</p>
         <button type="button" className="mt-3 rounded-xl bg-deep px-3 py-2 text-sm font-extrabold text-on-deep" disabled={!!busy} onClick={() => void savePricing()}>{busy === "pricing" ? "Saving…" : "Save pricing"}</button>
       </section>
       <section className="rounded-2xl border border-line bg-card p-4 text-sm">

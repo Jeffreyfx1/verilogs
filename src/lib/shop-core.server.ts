@@ -1,8 +1,8 @@
 import { deleteCookie, getCookie, getRequestUrl, setCookie } from "@tanstack/react-start/server";
 import { getSql } from "@/lib/db";
 import { freshData, normalizeData, quoteProduct, resolveNumberServer, serverLabel, topupQuote, withAdminLogin, type Data, type Order, type Product, type SyncReport } from "@/lib/catalog";
-import { customerPrice, profitsOf, sellQuote, summarizeProfit } from "@/lib/pricing";
-import { rentCharge } from "@/lib/rent";
+import { customerPrice, profitsFromSettings, sellQuote, summarizeProfit } from "@/lib/pricing";
+import { fiveSimBuyUrl, rentCharge, rentPurchaseDecision, requestRentBuy } from "@/lib/rent";
 import { extractCatalog, fiveSimCategoryUrl, fiveSimImportPlan, fiveSimReconcileMessage, readFiveSimCatalogue, shapeImport, attachVtuIds, vtuCatalogueUrl, discoverServiceNames, mergeServiceNames, type ImportKind, type ParsedItem } from "@/lib/categorize";
 import { applyCategoryLogo } from "@/lib/logo-discover";
 import { AIRTIME_CLOSED, BILL_CLOSED, SMM_CLOSED, airtimeSalesOpen, isRetiredBill, smmSalesOpen } from "@/lib/purchase-history";
@@ -692,7 +692,7 @@ async function completePurchase(doc: Data, userId: string | null, productId: str
     quantity,
     variable: quoted.variable,
     face,
-    profits: profitsOf({ general: doc.settings.generalProfit, airtime: doc.settings.airtimeProfit, data: doc.settings.dataProfit }),
+    profits: profitsFromSettings(doc.settings),
   });
   if (!priced.ok) return { error: priced.error, data: doc };
   const charge = priced.charge;
@@ -850,7 +850,7 @@ export async function completeAirtimePurchase(doc: Data, userId: string | null, 
   if (face < network.minAmount || face > network.maxAmount) {
     return { error: `${network.name} airtime must be between ₦${network.minAmount.toLocaleString("en-NG")} and ₦${network.maxAmount.toLocaleString("en-NG")}.`, data: doc };
   }
-  const profit = network.profitNaira == null ? profitsOf({ airtime: doc.settings.airtimeProfit }).airtime : network.profitNaira;
+  const profit = network.profitNaira == null ? profitsFromSettings(doc.settings).airtime : network.profitNaira;
   const priced = airtimeCharge(face, profit);
   if (!priced.ok) return { error: priced.error, data: doc };
   const charge = priced.charge;
@@ -912,33 +912,10 @@ function fiveSimProvider(doc: Data) {
   return rows.find((item) => item.serverId === "1") || rows[0] || null;
 }
 
-function providerMessage(text: string, fallback: string) {
-  const body = String(text || "").trim();
-  if (!body || /<!doctype|<html|cloudflare|cf-ray|cf-browser/i.test(body)) return fallback;
-  if (/no free phones|no numbers|not enough/i.test(body)) return "No numbers are free for that option right now. Try another.";
-  if (/balance|funds|money/i.test(body)) return "The number service wallet is empty. Nothing was charged.";
-  if (/bad country|bad operator|bad product|not found/i.test(body)) return "That country or service is not available. Nothing was charged.";
-  return body.slice(0, 180);
-}
-
-async function fiveSimBuy(url: string, key: string) {
-  const headers = { Authorization: "Bearer " + key, Accept: "application/json", "User-Agent": "Verilogs/1.0" };
-  let res = await fetch(url, { headers, signal: AbortSignal.timeout(20000) });
-  let text = await res.text();
-  if (/<!doctype|<html|cloudflare/i.test(text)) {
-    res = await fetch(url, { headers, signal: AbortSignal.timeout(20000) });
-    text = await res.text();
-  }
-  let json: Record<string, unknown> = {};
-  try { json = JSON.parse(text) as Record<string, unknown>; } catch { json = {}; }
-  return { ok: res.ok, text, json };
-}
-
 export async function buyRentNumber(offerId: string, idempotencyKey = "") {
   const session = await readSession();
   if (!session.userId) return { error: "Sign in first.", orderId: "", state: null as Data | null };
   const { readRentOffer, readRentPricing, rentCountryName, rentGroups } = await import("@/lib/rent.server");
-  const { fiveSimBuyUrl } = await import("@/lib/rent");
   const offer = await resolveRentOffer(offerId, readRentOffer, rentGroups);
   if (!offer) return { error: "That rent option is no longer in the catalogue.", orderId: "", state: null };
   const doc = await loadLight();
@@ -966,22 +943,23 @@ export async function buyRentNumber(offerId: string, idempotencyKey = "") {
   }
   let placed;
   try {
-    placed = await fiveSimBuy(fiveSimBuyUrl(offer), key);
+    placed = await requestRentBuy(fiveSimBuyUrl(offer), key);
   } catch (err) {
     const { providerCallOutcome } = await import("@/lib/fulfill.server");
     const outcome = providerCallOutcome(err);
     await markPurchaseKey(idem, outcome.uncertain ? "needs_review" : "failed", outcome.uncertain ? { amount: charge, detail: outcome.error } : undefined);
     return { error: outcome.error, orderId: "", state: null };
   }
-  const { ok, text, json } = placed;
-  const phone = typeof json.phone === "string" ? json.phone : "";
-  const providerRef = String(json.id || "");
-  if (!ok || !phone || !providerRef) {
-    await markPurchaseKey(idem, "failed");
-    return { error: providerMessage(String(json.message || text || ""), "The number service refused the order. The wallet was not charged."), orderId: "", state: null };
+  const decision = rentPurchaseDecision(placed);
+  if (placed.outcome !== "success" || !decision.chargeWallet) {
+    if (decision.key === "needs_review") await markPurchaseKey(idem, "needs_review", { amount: charge, detail: placed.outcome === "uncertain" ? placed.error : "" });
+    else await markPurchaseKey(idem, "failed");
+    return { error: placed.outcome === "success" ? "The number service did not confirm the rental. The wallet was not charged. It is held for reconciliation and will not be purchased again." : placed.error, orderId: "", state: null };
   }
   const countryName = (await rentCountryName(offer.country)) || offer.country;
   const title = `Rent number · ${offer.service} · ${countryName}`;
+  const phone = placed.phone;
+  const providerRef = placed.id;
   const ledgerRef = "purchase:" + idem;
   const debited = await debitBalance(user.id, charge, ledgerRef, title);
   if (!debited.ok) {
@@ -1000,9 +978,9 @@ export async function buyRentNumber(offerId: string, idempotencyKey = "") {
     cost: Math.round(offer.priceUsd * pricing.usdNgn),
     gain: charge - Math.round(offer.priceUsd * pricing.usdNgn),
     providerRef,
-    providerStatus: String(json.status || "PENDING"),
+    providerStatus: placed.status,
     providerUsd: offer.priceUsd,
-    expiresAt: typeof json.expires === "string" ? json.expires : "",
+    expiresAt: placed.expires,
   });
   if (bought.error || !("order" in bought) || !bought.order) {
     await markPurchaseKey(idem, "needs_reconcile", { providerOrderId: providerRef, amount: charge, detail: title });
@@ -2496,7 +2474,7 @@ export async function stepCatalogImport(jobId: string) {
         currency: held.provider.currency,
         usdRate: held.provider.usdRate || held.doc.settings.usdNgn,
         category: item.category,
-        profits: profitsOf({ general: held.doc.settings.generalProfit, airtime: held.doc.settings.airtimeProfit, data: held.doc.settings.dataProfit }),
+        profits: profitsFromSettings(held.doc.settings),
       }).price,
       cost: item.price,
       stock: item.stock,
@@ -3098,7 +3076,7 @@ async function syncGetaTextUsa(doc: Data, service = "") {
     const { refreshGetaTextUsa } = await import("@/lib/getatext-sync.server");
     await refreshGetaTextUsa({
       providers: doc.providers,
-      profits: { general: doc.settings.generalProfit, airtime: doc.settings.airtimeProfit, data: doc.settings.dataProfit },
+      profits: profitsFromSettings(doc.settings),
       usdNgn: doc.settings.usdNgn || 0,
       service: focused,
     });
@@ -3118,10 +3096,9 @@ async function syncFiveSimUsaRates(doc: Data) {
   const body = await res.json().catch(() => null);
   const { readFiveSimOffers } = await import("@/lib/fivesim-rates");
   const { customerPrice } = await import("@/lib/pricing");
-  const { profitsOf } = await import("@/lib/pricing");
   const offers = readFiveSimOffers(body).filter((row) => row.externalId.toLowerCase().startsWith("usa|"));
   if (!offers.length) return;
-  const profits = profitsOf({ general: doc.settings.generalProfit, airtime: doc.settings.airtimeProfit, data: doc.settings.dataProfit });
+  const profits = profitsFromSettings(doc.settings);
   const sql = await getSql();
   for (let index = 0; index < offers.length; index += 100) {
     const chunk = offers.slice(index, index + 100);

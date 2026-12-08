@@ -38,15 +38,18 @@ test("buy url uses hosting only when the stored kind is hosting", () => {
   );
 });
 
-test("rent number price uses its own rate and margin per dollar", () => {
-  const pricing = { usdNgn: 1500, marginPerUsd: 100, marginEnabled: true };
-  assert.equal(rentCharge(2, pricing), 3200);
-  assert.equal(rentCharge(2, { ...pricing, marginEnabled: false }), 3000);
-  assert.equal(rentCharge(2, { usdNgn: 1500, marginPerUsd: 100, marginEnabled: true }), 3200);
-  assert.notEqual(rentCharge(2, pricing), 3100);
-  assert.equal(rentCharge(0.8974, { usdNgn: 1500, marginPerUsd: 100, marginEnabled: true }), 1436);
+test("rent number price converts USD once and adds one fixed profit", () => {
+  const pricing = { usdNgn: 1500, marginPerUsd: 100, marginEnabled: true, profit: 1500 };
+  assert.equal(rentCharge(2, pricing), 4500);
+  assert.equal(rentCharge(2, { ...pricing, marginEnabled: false }), 4500);
+  assert.equal(rentCharge(2, { ...pricing, marginPerUsd: 900 }), 4500);
+  assert.equal(rentCharge(2, { ...pricing, profit: 0 }), 3000);
+  const cost = Math.round(2 * pricing.usdNgn);
+  assert.equal(cost, 3000);
+  assert.equal((rentCharge(2, pricing) || 0) - cost, 1500);
+  assert.equal(rentCharge(0.8974, { usdNgn: 1500, marginPerUsd: 100, marginEnabled: true }), Math.round(0.8974 * 1500) + 1500);
   assert.equal(rentCharge(2, { usdNgn: 0, marginPerUsd: 100, marginEnabled: true }), null);
-  assert.equal(effectiveRentRate(pricing), 1600);
+  assert.equal(effectiveRentRate(pricing), 1500);
   assert.equal(effectiveRentRate({ ...pricing, marginEnabled: false }), 1500);
 });
 

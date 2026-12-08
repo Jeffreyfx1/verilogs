@@ -3,7 +3,7 @@ import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { buyRentNumber, listRentCountries, listRentOperators, listRentServices } from "@/lib/shop-fns";
 import { naira } from "@/lib/money";
-import { flagEmoji, rentSearchHit } from "@/lib/rent";
+import { flagEmoji, rentSearchHit, retainRentAttempt } from "@/lib/rent";
 import { useStore, useUser } from "@/lib/store";
 import { trackCheckout, useCatalogueSearch, useViewContent } from "@/lib/tiktok-client";
 import { inputClass } from "@/components/ui";
@@ -106,7 +106,7 @@ function RentPage() {
     try {
       const res = await buyRentNumber({ data: { offerId: offer.id, idempotencyKey: key } });
       if (res.error) {
-        if (!/already processing/i.test(res.error)) keys.current.delete(offer.id);
+        if (!retainRentAttempt(res.error)) keys.current.delete(offer.id);
         toast.error(res.error);
         return;
       }

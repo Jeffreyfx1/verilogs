@@ -1,5 +1,6 @@
 import { getSql } from "@/lib/db";
 import { uid } from "@/lib/money";
+import { profitsOf } from "@/lib/pricing";
 import { groupRentOffers, parseFiveSimCountries, parseFiveSimOperatorPrices, parseFiveSimProducts, rentSlug, type RentOffer, type RentPricing, type RentVariant } from "@/lib/rent";
 
 const GUEST = "https://5sim.net/v1/guest";
@@ -149,10 +150,20 @@ export async function readRentPricing(): Promise<RentPricing> {
   const rows = await sql.query<{ usd_ngn: string; margin_per_usd: string; margin_enabled: number }>(
     "select usd_ngn, margin_per_usd, margin_enabled from shop_rent_pricing where id = 'default'",
   );
+  const state = await sql<{ doc: string }>`select doc from shop_state where id = 'main'`;
+  let rentProfit: number | undefined;
+  if (state[0]?.doc) {
+    try {
+      rentProfit = (JSON.parse(state[0].doc) as { settings?: { rentProfit?: number } }).settings?.rentProfit;
+    } catch {
+      rentProfit = undefined;
+    }
+  }
   return {
     usdNgn: Number(rows[0]?.usd_ngn) || 0,
     marginPerUsd: Number(rows[0]?.margin_per_usd) || 0,
     marginEnabled: Number(rows[0]?.margin_enabled) === 1,
+    profit: profitsOf({ rent: rentProfit }).rent,
   };
 }
 

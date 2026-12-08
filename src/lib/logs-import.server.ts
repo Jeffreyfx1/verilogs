@@ -3,7 +3,7 @@ import { getSql } from "@/lib/db";
 import { cleanFieldMap, cleanPageMap, lastPageOf, mapLogProducts, publicHttpsUrl, type MappedLog } from "@/lib/logs-map";
 import { isRakibBase, isRakibHost, readRakibCategories, readRakibProducts, type RakibListing } from "@/lib/rakib";
 import { uid } from "@/lib/money";
-import { customerPrice, profitsOf } from "@/lib/pricing";
+import { customerPrice, profitsFromSettings } from "@/lib/pricing";
 import { logoGaps, paintProductLogos, upsertProductRows } from "@/lib/product-rows.server";
 
 type LogRow = {
@@ -192,8 +192,8 @@ async function disableShopProvider(providerId: string) {
 async function shopPricing() {
   const sql = await getSql();
   const rows = await sql<{ doc: string }>`select doc from shop_state where id = 'main'`;
-  const settings = rows[0] ? (JSON.parse(rows[0].doc) as { settings?: { generalProfit?: number; airtimeProfit?: number; dataProfit?: number; usdNgn?: number } }).settings || {} : {};
-  return { profits: profitsOf({ general: settings.generalProfit, airtime: settings.airtimeProfit, data: settings.dataProfit }), usdNgn: Number(settings.usdNgn) || 1343 };
+  const settings = rows[0] ? (JSON.parse(rows[0].doc) as { settings?: { generalProfit?: number; airtimeProfit?: number; dataProfit?: number; numberProfit?: number; logsProfit?: number; rentProfit?: number; usdNgn?: number } }).settings || {} : {};
+  return { profits: profitsFromSettings(settings), usdNgn: Number(settings.usdNgn) || 1343 };
 }
 
 async function ensureShopProvider(row: LogRow) {
@@ -318,7 +318,7 @@ async function rakibGet(row: LogRow, path: string, query: Record<string, string>
   return { ok: false as const, error: lastError, body: null, status: 0 };
 }
 
-function rakibProducts(items: RakibListing[], providerId: string, currency: "NGN" | "USD", usdRate: number, profits: ReturnType<typeof profitsOf>): Product[] {
+function rakibProducts(items: RakibListing[], providerId: string, currency: "NGN" | "USD", usdRate: number, profits: ReturnType<typeof profitsFromSettings>): Product[] {
   return items.map((item) => {
     const price = customerPrice({ cost: item.price, currency, usdRate, category: "logs", profits }).price;
     return {
@@ -380,7 +380,7 @@ function rakibSummary(stats: { vpn: number; textplus: number; skipped: number; f
   return `VPN ${stats.vpn}, TextPlus ${stats.textplus}, skipped ${stats.skipped}, failed ${stats.failed}. Logos found ${stats.logos}, missing ${stats.missingLogos}.`;
 }
 
-function toProducts(items: MappedLog[], providerId: string, currency: "NGN" | "USD", usdRate: number, profits: ReturnType<typeof profitsOf>): Product[] {
+function toProducts(items: MappedLog[], providerId: string, currency: "NGN" | "USD", usdRate: number, profits: ReturnType<typeof profitsFromSettings>): Product[] {
   return items.map((item) => {
     const group = [item.category, item.subcategory].filter(Boolean).join(" · ");
     const price = customerPrice({ cost: item.price, currency, usdRate, category: "logs", profits }).price;

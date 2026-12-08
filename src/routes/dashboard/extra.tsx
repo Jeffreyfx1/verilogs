@@ -7,7 +7,7 @@ import { BtnSpinner } from "@/components/ui";
 import { toast } from "sonner";
 import { isLive, type Product } from "@/lib/catalog";
 import { naira } from "@/lib/money";
-import { profitsOf, sellQuote } from "@/lib/pricing";
+import { profitsFromSettings, sellQuote } from "@/lib/pricing";
 import { beginPaystack, browseExtras } from "@/lib/shop-fns";
 import { onShelf, type Shelf } from "@/lib/shelves";
 import { EMPTY_CATEGORY, mergeCategories, rowsOf } from "@/lib/shelf-nav";
@@ -50,7 +50,7 @@ function commentLines(text: string) {
   return text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).length;
 }
 
-function orderTotal(row: Product, qty: number, comments: string, span: number, posts: number, settings: { usdNgn: number; generalProfit?: number; airtimeProfit?: number; dataProfit?: number }, currency: "NGN" | "USD", usdRate: number) {
+function orderTotal(row: Product, qty: number, comments: string, span: number, posts: number, settings: { usdNgn: number; generalProfit?: number; airtimeProfit?: number; dataProfit?: number; numberProfit?: number; logsProfit?: number; rentProfit?: number }, currency: "NGN" | "USD", usdRate: number) {
   const kind = smmKind(row);
   if (row.category !== "smm") return { units: qty, price: Math.round(row.price) * Math.max(1, qty) };
   let units = qty;
@@ -63,7 +63,7 @@ function orderTotal(row: Product, qty: number, comments: string, span: number, p
     currency,
     usdRate: usdRate || settings.usdNgn,
     quantity: Math.max(1, units),
-    profits: profitsOf({ general: settings.generalProfit, airtime: settings.airtimeProfit, data: settings.dataProfit }),
+    profits: profitsFromSettings(settings),
   });
   return { units, price: quote.ok ? quote.charge : 0 };
 }
@@ -421,7 +421,7 @@ function Checkout(props: {
   balance: number;
   buying: boolean;
   paying: boolean;
-  settings: { usdNgn: number; generalProfit?: number; airtimeProfit?: number; dataProfit?: number };
+  settings: { usdNgn: number; generalProfit?: number; airtimeProfit?: number; dataProfit?: number; numberProfit?: number; logsProfit?: number; rentProfit?: number };
   currency: "NGN" | "USD";
   usdRate: number;
   link: string;
