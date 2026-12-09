@@ -376,6 +376,11 @@ export async function currentShop(): Promise<ApplyResult> {
       doc = reconciled.doc;
       await writeState(doc);
     }
+    const resumed = await settleOpenRakib(doc);
+    if (resumed.changed) {
+      doc = resumed.doc;
+      await writeState(doc);
+    }
   } catch (err) {
     console.error("purchase reconcile skipped", err instanceof Error ? err.message : err);
   }
@@ -652,6 +657,129 @@ export async function connectGoogle(profile: { email: string; name: string }) {
   return { needsPhone: out.needsPhone, role: out.userId ? doc.users.find((u) => u.id === out.userId)?.role : "customer", token };
 }
 
+async function settleRakibHold(
+  doc: Data,
+  user: { id: string; balance: number },
+  quoted: Product,
+  provider: { id: string; name: string; baseUrl: string; currency?: string; usdRate?: number },
+  key: string,
+): Promise<{ error: string | null; data: Data; orderId: string } | null> {
+  const sql = await getSql();
+  const rows = await sql.query<{ status: string; provider_order_id: string; detail: string; amount: number; user_id: string; product_id: string }>(
+    "select status, provider_order_id, detail, amount, user_id, product_id from shop_idempotency where key = $1",
+    [key],
+  );
+  const row = rows[0];
+  if (!row || row.status !== "needs_review" || row.user_id !== user.id || row.product_id !== quoted.id) return null;
+  if (!String(row.detail || "").includes("rakib-pending") || !/^\d+$/.test(row.provider_order_id || "")) return null;
+  const { resolvePurchaseCredentials } = await import("@/lib/provider-map.server");
+  const credentials = await resolvePurchaseCredentials(provider.id, quoted.category);
+  if (!credentials.apiKey) return null;
+  const { pullRakibDelivery } = await import("@/lib/fulfill.server");
+  const pulled = await pullRakibDelivery(provider.baseUrl, credentials.apiKey, row.provider_order_id);
+  if (!pulled.delivery) return null;
+  const charge = Math.round(Number(row.amount) || 0);
+  if (charge <= 0) return null;
+  if (user.balance < charge) {
+    return { error: "The supplier has the order, but the wallet balance is no longer enough to finish it. It stays in reconciliation and was not charged again.", data: doc, orderId: "" };
+  }
+  const currency = provider.currency === "NGN" ? "NGN" : "USD";
+  let cost = 0;
+  for (let units = 1; units <= 20; units += 1) {
+    const quote = sellQuote({
+      category: quoted.category,
+      unitCost: quoted.cost,
+      currency,
+      usdRate: provider.usdRate || doc.settings.usdNgn,
+      quantity: units,
+      profits: profitsFromSettings(doc.settings),
+    });
+    if (quote.ok && quote.charge === charge) {
+      cost = quote.costNgn;
+      break;
+    }
+  }
+  if (!cost) cost = Math.max(0, charge);
+  const gain = charge - cost;
+  const ledgerRef = "purchase:" + key;
+  const debited = await debitBalance(user.id, charge, ledgerRef, quoted.name);
+  if (!debited.ok) return { error: "The supplier confirmed the delivery, but the wallet update did not finish. It stays in reconciliation and will not be charged twice.", data: doc, orderId: "" };
+  const ready = { ...doc, products: [quoted], users: doc.users.map((item) => (item.id === user.id ? { ...item, balance: debited.balance + charge } : item)) };
+  const bought = buyProduct(ready, user.id, quoted.id, {
+    amount: charge,
+    charge,
+    cost,
+    gain,
+    code: pulled.delivery,
+    providerOrderId: row.provider_order_id,
+    status: "completed",
+    delivery: pulled.delivery,
+    country: quoted.country,
+    service: quoted.service,
+  });
+  if (bought.error || !bought.data.orders[0]) {
+    await markPurchaseKey(key, "needs_reconcile", {
+      providerOrderId: row.provider_order_id,
+      amount: charge,
+      detail: JSON.stringify({ title: quoted.name, category: quoted.category, code: pulled.delivery, status: "completed", cost, gain, detail: "" }),
+    });
+    return { error: "The supplier confirmed the delivery. The wallet debit is recorded and the order will be reconciled.", data: doc, orderId: "" };
+  }
+  const data = {
+    ...bought.data,
+    products: [] as Data["products"],
+    users: bought.data.users.map((item) => (item.id === user.id ? { ...item, balance: debited.balance } : item)),
+  };
+  const order = data.orders[0];
+  await markPurchaseKey(key, "completed", { orderId: order?.id || "", providerOrderId: row.provider_order_id, amount: charge });
+  if (order) {
+    try {
+      const host = (() => { try { return new URL(provider.baseUrl).hostname; } catch { return ""; } })();
+      const { rememberFulfilment } = await import("@/lib/fulfilment.server");
+      await rememberFulfilment({
+        orderId: order.id,
+        userId: user.id,
+        category: order.category,
+        title: order.title,
+        providerId: provider.id,
+        provider: host,
+        providerRef: row.provider_order_id,
+        phone: "",
+        country: order.country || "",
+        service: order.service || "",
+        delivery: pulled.delivery,
+        status: order.status,
+      });
+    } catch (err) {
+      console.error("fulfilment save skipped", err instanceof Error ? err.message : err);
+    }
+    await settleReferral({ buyerId: user.id, orderId: order.id, amount: charge, profit: gain, orderStatus: order.status });
+  }
+  return { error: null, data, orderId: order?.id || "" };
+}
+
+export async function settleOpenRakib(doc: Data): Promise<{ doc: Data; changed: boolean }> {
+  const sql = await getSql();
+  const rows = await sql.query<{ key: string; user_id: string; product_id: string }>(
+    "select key, user_id, product_id from shop_idempotency where status = 'needs_review' and detail like '%rakib-pending%' and provider_order_id <> '' order by created_at asc limit 3",
+  );
+  if (!rows.length) return { doc, changed: false };
+  let next = doc;
+  let changed = false;
+  for (const row of rows) {
+    const found = await readProduct(row.product_id);
+    const quoted = found ? quoteProduct(found, next) : null;
+    const provider = quoted ? next.providers.find((item) => item.id === quoted.providerId && item.enabled) : null;
+    const user = next.users.find((item) => item.id === row.user_id);
+    if (!quoted || !provider || !user) continue;
+    const settled = await settleRakibHold(next, user, quoted, provider, row.key);
+    if (!settled?.orderId) continue;
+    next = settled.data;
+    changed = true;
+  }
+  return { doc: next, changed };
+}
+
 async function completePurchase(doc: Data, userId: string | null, productId: string, extra: { phone?: string; amount?: number; detail?: string; idempotencyKey?: string }) {
   const found = productId ? await readProduct(productId) : null;
   const quoted = found ? quoteProduct(found, doc) : null;
@@ -661,6 +789,19 @@ async function completePurchase(doc: Data, userId: string | null, productId: str
   if (!smmSalesOpen() && quoted.category === "smm") return { error: SMM_CLOSED, data: doc };
   if (isRetiredBill(quoted.category)) return { error: BILL_CLOSED, data: doc };
   const logsLike = quoted.category === "logs" || quoted.category === "vpn";
+  if (logsLike) {
+    const supplierId = String(quoted.externalId || "").trim();
+    let rakib = false;
+    try {
+      const host = new URL(provider.baseUrl).hostname.toLowerCase();
+      rakib = host === "rakibsocials.com" || host === "www.rakibsocials.com";
+    } catch {
+      rakib = false;
+    }
+    if (rakib && (!/^\d+$/.test(supplierId) || Number(supplierId) < 1 || !(Number(quoted.cost) > 0))) {
+      return { error: "This product is not available for purchase yet. The wallet was not charged.", data: doc };
+    }
+  }
   const sticker = quoted.price;
   const user = userId ? doc.users.find((item) => item.id === userId) : null;
   const face = quoted.variable ? Math.round(extra.amount || 0) : sticker;
@@ -683,6 +824,11 @@ async function completePurchase(doc: Data, userId: string | null, productId: str
     const span = Math.round(Number(fields.max) || quoted.smmMax || 0);
     if (subscription && (span <= 0 || posts <= 0)) return { error: "Set the maximum quantity and how many posts to cover.", data: doc };
     if (subscription) quantity = span * posts;
+  }
+  if (logsLike) {
+    const requested = Math.round(Number(extra.amount) || 0);
+    quantity = requested >= 1 ? requested : 1;
+    if (quantity > 20) return { error: "Choose a quantity from 1 to 20. Nothing was sent.", data: doc };
   }
   const priced = sellQuote({
     category: quoted.category,
@@ -707,7 +853,11 @@ async function completePurchase(doc: Data, userId: string | null, productId: str
       return { error: null, data: doc, orderId: previous[0]?.order_id || "" };
     }
     if (gate === "busy") return { error: "This purchase is already processing.", data: doc };
-    if (gate === "review") return { error: "This purchase is already in reconciliation. The wallet was not charged again.", data: doc };
+    if (gate === "review") {
+      const settled = await settleRakibHold(doc, user, quoted, provider, key);
+      if (settled) return settled;
+      return { error: "This purchase is already in reconciliation. The wallet was not charged again.", data: doc };
+    }
   }
   if (user.balance < charge) {
     if (key) await markPurchaseKey(key, "failed");
@@ -725,7 +875,7 @@ async function completePurchase(doc: Data, userId: string | null, productId: str
   let reserved = false;
   if (logsLike) {
     const { reserveLogStock } = await import("@/lib/product-rows.server");
-    const held = await reserveLogStock(quoted.id);
+    const held = await reserveLogStock(quoted.id, quantity);
     if (held !== "reserved") {
       if (key) await markPurchaseKey(key, "failed");
       return { error: "This item is out of stock. The wallet was not charged.", data: doc };
@@ -735,12 +885,16 @@ async function completePurchase(doc: Data, userId: string | null, productId: str
   const placed = await placeOnProvider({ product: quoted, provider, apiKey, phone: extra.phone || "", amount: providerAmount, detail: extra.detail || "", clientReference: key });
   if (!placed.ok) {
     if (placed.uncertain) {
-      if (key) await markPurchaseKey(key, "needs_review", { amount: charge, detail: placed.error });
+      if (key) {
+        const http = placed.httpStatus ? ` HTTP ${placed.httpStatus}` : "";
+        const marker = placed.hold === "rakib" ? "rakib-pending " : "";
+        await markPurchaseKey(key, "needs_review", { providerOrderId: placed.providerRef || "", amount: charge, detail: `${marker}${placed.error}${http}`.trim() });
+      }
       return { error: placed.error, data: doc };
     }
     if (reserved) {
       const { releaseLogStock } = await import("@/lib/product-rows.server");
-      await releaseLogStock(quoted.id);
+      await releaseLogStock(quoted.id, quantity);
     }
     if (key) await markPurchaseKey(key, "failed");
     return { error: placed.error, data: doc };

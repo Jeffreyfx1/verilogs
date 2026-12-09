@@ -3,7 +3,7 @@ import { toast } from "sonner";
 import { Button, Field, inputClass } from "@/components/ui";
 import { ACCSZONE_MAP, ACCSZONE_PAGE } from "@/lib/logs-map";
 import { naira } from "@/lib/money";
-import { logProviders, previewLogProvider, refreshLogos, removeLogProvider, runLogImport, saveLogProvider, saveProductLogo, testLogProvider } from "@/lib/shop-fns";
+import { logProviders, previewLogProvider, rakibPurchaseReport, refreshLogos, removeLogProvider, runLogImport, saveLogProvider, saveProductLogo, testLogProvider } from "@/lib/shop-fns";
 
 type ProviderRow = {
   id: string;
@@ -26,6 +26,29 @@ type ProviderRow = {
   lastError: string;
   lastImported: number;
   lastPage: number;
+  lastUpdated?: string;
+};
+
+type RakibAttempt = {
+  status: string;
+  providerOrderId: string;
+  orderId: string;
+  at: string;
+  http: string;
+  note: string;
+};
+
+type RakibReport = {
+  id: string;
+  catalogueStatus: string;
+  catalogueError: string;
+  lastImported: number;
+  lastCatalogueAt: string;
+  connected: boolean;
+  hasKey: boolean;
+  lastSuccess: RakibAttempt | null;
+  lastFailed: RakibAttempt | null;
+  attempts: RakibAttempt[];
 };
 
 const blank = {
@@ -54,10 +77,11 @@ export function LogsApiAdmin() {
   const [busy, setBusy] = useState("");
   const [gaps, setGaps] = useState<Record<string, { missing: number; categories: string[] }>>({});
   const [logoId, setLogoId] = useState("");
-  const [logoUrl, setLogoUrl] = useState("");
+  const [rakib, setRakib] = useState<RakibReport[]>([]);
 
   const load = () => {
     logProviders().then((list) => setRows(list as ProviderRow[])).catch(() => toast.error("Could not load log providers."));
+    rakibPurchaseReport().then((list) => setRakib(list as RakibReport[])).catch(() => setRakib([]));
   };
   useEffect(() => { load(); }, []);
 
@@ -131,9 +155,10 @@ export function LogsApiAdmin() {
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
                 <p className="font-bold">{row.name} {row.enabled ? "" : "· disabled"}</p>
-                <p className="text-xs text-muted">{row.method} {row.baseUrl}{row.productsPath} · {row.hasKey ? "key saved" : "no key"} · {row.lastImported} imported</p>
+                <p className="text-xs text-muted">{row.method} {row.baseUrl}{row.productsPath} · {row.hasKey ? "key saved" : "no key"} · {row.lastImported} imported{row.lastUpdated ? ` · catalogue ${row.lastUpdated}` : ""}</p>
                 {row.lastError ? <p className="text-xs text-danger">{row.lastError}</p> : null}
-                {row.baseUrl.includes("rakibsocials.com") ? <p className="text-xs text-muted">VPN and TextPlus only. Out-of-stock rows stay visible here. The key is not shown to customers.</p> : null}
+                {row.baseUrl.includes("rakibsocials.com") ? <p className="text-xs text-muted">VPN and TextPlus only. Purchases use the documented order endpoint. The key is not shown.</p> : null}
+                {row.baseUrl.includes("rakibsocials.com") ? <RakibMonitor report={rakib.find((item) => item.id === row.id)} /> : null}
               </div>
               <div className="flex flex-wrap gap-2">
                 <Button tone="soft" busy={busy === row.id + "test"} onClick={() => void act(row.id, "test")}>Test connection</Button>
@@ -227,5 +252,23 @@ export function LogsApiAdmin() {
         )}
       </div>
     </section>
+  );
+}
+
+function RakibMonitor({ report }: { report?: RakibReport }) {
+  if (!report) return null;
+  const line = (label: string, value: string) => value ? <p className="text-xs text-muted">{label}: {value}</p> : null;
+  return (
+    <div className="mt-2 space-y-1 rounded-lg bg-paper px-3 py-2">
+      <p className="text-xs font-extrabold">Purchase monitor</p>
+      {line("Catalogue", report.connected ? `Connected · ${report.catalogueStatus}` : (report.catalogueStatus || "Not checked yet"))}
+      {line("Last import", report.lastCatalogueAt ? `${report.lastImported} products · ${report.lastCatalogueAt}` : `${report.lastImported} products`)}
+      {report.catalogueError ? <p className="text-xs text-danger">{report.catalogueError}</p> : null}
+      {line("Last successful purchase", report.lastSuccess ? `${report.lastSuccess.at} · order ${report.lastSuccess.providerOrderId || report.lastSuccess.orderId}` : "None yet")}
+      {line("Last failed purchase", report.lastFailed ? `${report.lastFailed.at}${report.lastFailed.http ? ` · HTTP ${report.lastFailed.http}` : ""} · ${report.lastFailed.note}` : "None yet")}
+      {report.attempts.filter((item) => item.status === "needs_review" || item.status === "needs_reconcile").map((item) => (
+        <p key={item.at + item.providerOrderId} className="text-xs text-muted">Reconciliation {item.status}{item.providerOrderId ? ` · provider order ${item.providerOrderId}` : ""}{item.http ? ` · HTTP ${item.http}` : ""} · {item.note}</p>
+      ))}
+    </div>
   );
 }

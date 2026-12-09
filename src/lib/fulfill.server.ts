@@ -2,11 +2,11 @@ import { nairaCost, type Product, type Provider } from "@/lib/catalog";
 import { instakingOrderFields, instakingPost, isInstakingHost, readSmmDetail } from "@/lib/instaking";
 import { easternWallToIso } from "@/lib/number-live";
 import { SMM_CLOSED, smmSalesOpen } from "@/lib/purchase-history";
-import { interpretRakibBuy, isRakibHost, rakibBuyBody, readRakibBalance, supplierCanAfford } from "@/lib/rakib";
+import { interpretRakibCreate, isRakibHost, rakibBuyBody, readRakibDelivery } from "@/lib/rakib";
 
 export type Placement =
   | { ok: true; phone: string; ref: string; waiting: boolean; cost: number; delivery?: string; providerRef?: string; expiresAt?: string }
-  | { ok: false; error: string; uncertain?: boolean };
+  | { ok: false; error: string; uncertain?: boolean; providerRef?: string; httpStatus?: number; hold?: "rakib" };
 
 /** A dropped response is not a refusal and is not a refund. The same attempt must not be sent again. */
 export function providerCallOutcome(error: unknown) {
@@ -225,7 +225,7 @@ export async function placeOnProvider(input: { product: Product; provider: Provi
       res = await fetch("https://accszone.com/api/v1/purchase", {
         method: "POST",
         headers: { "X-API-Key": apiKey, Accept: "application/json", "Content-Type": "application/json" },
-        body: JSON.stringify({ ad_id: adId, quantity: 1, client_reference: input.clientReference || undefined }),
+        body: JSON.stringify({ ad_id: adId, quantity: Number.isInteger(input.amount) && input.amount >= 1 && input.amount <= 20 ? input.amount : 1, client_reference: input.clientReference || undefined }),
         signal: AbortSignal.timeout(20000),
       });
     } catch (err) {
@@ -247,54 +247,59 @@ export async function placeOnProvider(input: { product: Product; provider: Provi
 }
 
 const RAKIB_UNCONFIRMED = "The supplier did not confirm the order. The wallet was not charged. It is held for reconciliation and was not refunded, because nothing was taken.";
+const RAKIB_PENDING = "This order is being verified. The wallet was not charged. It is held for reconciliation and will not be purchased again.";
+
+export async function pullRakibDelivery(baseUrl: string, apiKey: string, orderId: string) {
+  const id = String(orderId || "").replace(/[^\d]/g, "");
+  if (!id || !apiKey) return { delivery: "", httpStatus: 0 };
+  let url: URL;
+  try {
+    const base = baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`;
+    url = new URL(`orders/${id}`, base);
+  } catch {
+    return { delivery: "", httpStatus: 0 };
+  }
+  if (!isRakibHost(url.hostname)) return { delivery: "", httpStatus: 0 };
+  try {
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
+      signal: AbortSignal.timeout(15000),
+    });
+    let host = "";
+    try {
+      host = new URL(res.url).hostname;
+    } catch {
+      host = "";
+    }
+    if (host && !isRakibHost(host)) return { delivery: "", httpStatus: res.status };
+    const { json } = await readBody(res);
+    if (!res.ok) return { delivery: "", httpStatus: res.status };
+    return { delivery: readRakibDelivery(json), httpStatus: res.status };
+  } catch {
+    return { delivery: "", httpStatus: 0 };
+  }
+}
 
 async function placeRakib(input: { product: Product; provider: Provider; apiKey: string; amount: number; clientReference?: string }, cost: number): Promise<Placement> {
   const productId = String(input.product.externalId || "").trim();
-  if (!productId) return { ok: false, error: "This listing has no supplier id, so it was not sent. The wallet was not charged." };
-  let balanceUrl: URL;
-  let buyUrl: URL;
+  const quantity = Number.isInteger(input.amount) && input.amount >= 1 && input.amount <= 20 ? input.amount : 1;
+  const body = rakibBuyBody(productId, quantity);
+  if (!body) return { ok: false, error: "This listing has no supplier id, so it was not sent. The wallet was not charged." };
+  let ordersUrl: URL;
   try {
     const base = input.provider.baseUrl.endsWith("/") ? input.provider.baseUrl : `${input.provider.baseUrl}/`;
-    balanceUrl = new URL("balance", base);
-    buyUrl = new URL("buy", base);
+    ordersUrl = new URL("orders", base);
   } catch {
     return { ok: false, error: "This product cannot be bought right now. The wallet was not charged." };
   }
-  if (!isRakibHost(balanceUrl.hostname) || !isRakibHost(buyUrl.hostname)) {
-    return { ok: false, error: "This product cannot be bought right now. The wallet was not charged." };
-  }
-  const headers = { Authorization: `Bearer ${input.apiKey}`, Accept: "application/json" };
-  try {
-    const balanceRes = await fetch(balanceUrl, { headers, signal: AbortSignal.timeout(12000) });
-    const balanceBody = await readBody(balanceRes);
-    if (balanceRes.status === 401 || balanceRes.status === 403) {
-      return { ok: false, error: "This product cannot be bought right now. The wallet was not charged." };
-    }
-    if (balanceRes.ok) {
-      let host = "";
-      try {
-        host = new URL(balanceRes.url).hostname;
-      } catch {
-        host = "";
-      }
-      if (!host || isRakibHost(host)) {
-        const balance = readRakibBalance(balanceBody.json);
-        const currency = input.provider.currency === "NGN" ? "NGN" : "USD";
-        if (!supplierCanAfford(balance, Number(input.product.cost) || 0, currency)) {
-          return { ok: false, error: "This product is temporarily unavailable. The wallet was not charged." };
-        }
-      }
-    }
-  } catch {
-    // The balance call did not answer. A missing balance is not treated as zero, and nothing is charged unless buy succeeds.
-  }
-  const quantity = Number.isInteger(input.amount) && input.amount >= 1 && input.amount <= 20 ? input.amount : 1;
+  if (!isRakibHost(ordersUrl.hostname)) return { ok: false, error: "This product cannot be bought right now. The wallet was not charged." };
+  const headers = { Authorization: `Bearer ${input.apiKey}`, Accept: "application/json", "Content-Type": "application/json" };
   let res: Response;
   try {
-    res = await fetch(buyUrl, {
+    res = await fetch(ordersUrl, {
       method: "POST",
-      headers: { ...headers, "Content-Type": "application/json" },
-      body: JSON.stringify(rakibBuyBody(productId, quantity, input.clientReference || "")),
+      headers,
+      body: JSON.stringify(body),
       signal: AbortSignal.timeout(20000),
     });
   } catch {
@@ -306,9 +311,13 @@ async function placeRakib(input: { product: Product; provider: Provider; apiKey:
   } catch {
     finalHost = "";
   }
-  if (!isRakibHost(finalHost)) return { ok: false, uncertain: true, error: RAKIB_UNCONFIRMED };
+  if (finalHost && !isRakibHost(finalHost)) return { ok: false, uncertain: true, error: RAKIB_UNCONFIRMED };
   const { json } = await readBody(res);
-  const read = interpretRakibBuy(res.status, json);
-  if (!read.ok) return { ok: false, uncertain: read.uncertain, error: read.error };
-  return { ok: true, phone: "", ref: read.delivery, waiting: false, cost, delivery: read.delivery, providerRef: read.orderId };
+  const created = interpretRakibCreate(res.status, json);
+  if (!created.ok) return { ok: false, uncertain: created.uncertain, error: created.error, httpStatus: res.status };
+  const pulled = await pullRakibDelivery(input.provider.baseUrl, input.apiKey, created.orderId);
+  if (pulled.delivery) {
+    return { ok: true, phone: "", ref: pulled.delivery, waiting: false, cost, delivery: pulled.delivery, providerRef: created.orderId };
+  }
+  return { ok: false, uncertain: true, hold: "rakib", providerRef: created.orderId, httpStatus: pulled.httpStatus || res.status, error: RAKIB_PENDING };
 }

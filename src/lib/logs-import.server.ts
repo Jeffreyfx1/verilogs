@@ -28,6 +28,7 @@ type LogRow = {
   last_error: string;
   last_imported: number;
   last_page: number;
+  updated_at?: string;
 };
 
 export type LogProviderInput = {
@@ -81,6 +82,7 @@ function publicRow(row: LogRow) {
     lastError: row.last_error,
     lastImported: Number(row.last_imported) || 0,
     lastPage: Number(row.last_page) || 0,
+    lastUpdated: row.updated_at || "",
   };
 }
 
@@ -110,6 +112,62 @@ export async function listLogProviders() {
   const sql = await getSql();
   const rows = await sql<LogRow>`select * from shop_log_providers order by name`;
   return rows.map(publicRow);
+}
+
+function purchaseNote(detail: string) {
+  const http = detail.match(/HTTP (\d{3})/)?.[1] || "";
+  const text = detail
+    .replace(/rakib-pending/gi, "")
+    .replace(/https?:\/\/\S+/gi, "")
+    .replace(/bearer\s+\S+/gi, "")
+    .replace(/HTTP \d{3}/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 180);
+  if (/password|api[_-]?key|token|authorization|secret/i.test(text)) return { note: "Stored for reconciliation.", http };
+  return { note: text, http };
+}
+
+export async function rakibPurchaseReport() {
+  const sql = await getSql();
+  const providers = await sql<LogRow>`select * from shop_log_providers where base_url ilike ${"%rakibsocials.com%"} order by name`;
+  const reports = [];
+  for (const row of providers) {
+    const purchases = row.provider_id
+      ? await sql.query<{ status: string; provider_order_id: string; detail: string; created_at: string; order_id: string }>(
+        `select status, provider_order_id, detail, created_at::text, order_id
+         from shop_idempotency
+         where product_id in (select id from shop_products where provider_id = $1)
+         order by created_at desc
+         limit 8`,
+        [row.provider_id],
+      )
+      : [];
+    const attempts = purchases.map((item) => {
+      const clean = purchaseNote(item.detail || "");
+      return {
+        status: item.status,
+        providerOrderId: item.provider_order_id || "",
+        orderId: item.order_id || "",
+        at: item.created_at || "",
+        http: clean.http,
+        note: clean.note,
+      };
+    });
+    reports.push({
+      id: row.id,
+      catalogueStatus: row.last_status || "",
+      catalogueError: purchaseNote(row.last_error || "").note,
+      lastImported: Number(row.last_imported) || 0,
+      lastCatalogueAt: row.updated_at || "",
+      connected: row.last_status === "imported" || row.last_status === "tested",
+      hasKey: !!row.api_key,
+      lastSuccess: attempts.find((item) => item.status === "completed") || null,
+      lastFailed: attempts.find((item) => item.status === "failed") || null,
+      attempts,
+    });
+  }
+  return reports;
 }
 
 export async function saveLogProvider(input: LogProviderInput) {

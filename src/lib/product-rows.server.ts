@@ -266,18 +266,20 @@ export async function decrementStock(id: string) {
   await sql.query("update shop_products set stock = case when stock > 0 then stock - 1 else stock end where id = $1", [id]);
 }
 
-/** One row, only when stock is still positive. A second buyer of the last unit gets "empty". */
-export async function reserveLogStock(id: string): Promise<"reserved" | "empty"> {
+/** Reserves `quantity` units only when that many are still in stock. */
+export async function reserveLogStock(id: string, quantity = 1): Promise<"reserved" | "empty"> {
+  const units = Number.isInteger(quantity) && quantity >= 1 && quantity <= 20 ? quantity : 1;
   if (!id) return "empty";
   const sql = await getSql();
-  const rows = await sql.query<{ stock: number }>("update shop_products set stock = stock - 1 where id = $1 and stock > 0 returning stock", [id]);
+  const rows = await sql.query<{ stock: number }>("update shop_products set stock = stock - $2 where id = $1 and stock >= $2 returning stock", [id, units]);
   return rows[0] ? "reserved" : "empty";
 }
 
-export async function releaseLogStock(id: string) {
+export async function releaseLogStock(id: string, quantity = 1) {
+  const units = Number.isInteger(quantity) && quantity >= 1 && quantity <= 20 ? quantity : 1;
   if (!id) return;
   const sql = await getSql();
-  await sql.query("update shop_products set stock = stock + 1 where id = $1", [id]);
+  await sql.query("update shop_products set stock = stock + $2 where id = $1", [id, units]);
 }
 
 export async function queryExtras(input: { q?: string; providerIds: string[]; kind?: "vpn" | "smm" | "random" | "shop"; page?: number; subcategory?: string; after?: string }) {

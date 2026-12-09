@@ -461,6 +461,12 @@ export const logProviders = createServerFn({ method: "GET" }).handler(async () =
   return listLogProviders();
 });
 
+export const rakibPurchaseReport = createServerFn({ method: "GET" }).handler(async () => {
+  await adminOnly();
+  const { rakibPurchaseReport: report } = await import("@/lib/logs-import.server");
+  return report();
+});
+
 export const saveLogProvider = createServerFn({ method: "POST" })
   .validator((input: Record<string, unknown>) => input)
   .handler(async ({ data }) => {

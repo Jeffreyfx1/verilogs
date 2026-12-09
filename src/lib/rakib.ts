@@ -24,8 +24,7 @@ const NAME_KEYS = ["name", "title"];
 const PRICE_KEYS = ["price", "unit_price"];
 const STOCK_KEYS = ["stock", "available_stock", "quantity", "qty"];
 const IMAGE_KEYS = ["image", "image_url", "logo", "logo_url", "icon", "thumbnail", "thumb", "picture", "photo"];
-const DELIVERY_KEYS = ["accounts", "account", "delivery", "credentials", "credential"];
-const ORDER_KEYS = ["order_id", "orderId", "reference", "order"];
+const ORDER_KEYS = ["id", "order_id", "orderId"];
 
 export type RakibKind = "vpn" | "textplus";
 
@@ -269,60 +268,64 @@ export function readRakibProducts(payload: unknown, categories: Map<string, Cate
   };
 }
 
-export function rakibBuyBody(productId: string, quantity: number, clientReference: string) {
-  const id = /^\d+$/.test(productId) ? Number(productId) : productId.slice(0, 80);
+/** Documented create-order body. Only product_id and quantity are sent. */
+export function rakibBuyBody(productId: string, quantity: number) {
+  const id = Number(String(productId || "").trim());
+  if (!Number.isInteger(id) || id < 1) return null;
   const units = Number.isInteger(quantity) && quantity >= 1 && quantity <= 20 ? quantity : 1;
-  const body: Record<string, string | number> = { product_id: id, quantity: units };
-  const ref = clientReference.trim().slice(0, 80);
-  if (ref) body.client_reference = ref;
-  return body;
+  return { product_id: id, quantity: units };
 }
 
-function deliveryText(value: unknown, depth = 0): string {
-  if (depth > 2) return "";
-  if (Array.isArray(value)) return value.map((item) => deliveryText(item, depth + 1)).filter(Boolean).join("\n").slice(0, 4000);
-  const text = textOf(value);
-  if (text) return text.slice(0, 4000);
-  const record = recordOf(value);
+const RAKIB_REFUSED = "The supplier did not complete the order. The wallet was not charged.";
+const RAKIB_UNCONFIRMED = "The supplier did not confirm the order. The wallet was not charged. It is held for reconciliation and was not refunded, because nothing was taken.";
+
+function numericId(record: Record<string, unknown> | null) {
   if (!record) return "";
-  return Object.entries(record)
-    .map(([key, item]) => {
-      const part = textOf(item);
-      if (!part || !/^[A-Za-z0-9_]{1,40}$/.test(key)) return "";
-      return `${key}: ${part}`;
-    })
-    .filter(Boolean)
-    .join(" | ")
-    .slice(0, 4000);
+  const id = firstText(record, ORDER_KEYS);
+  return /^\d+$/.test(id) && Number(id) >= 1 ? id : "";
 }
 
-function deliveryFrom(record: Record<string, unknown> | null) {
-  if (!record) return "";
-  for (const key of DELIVERY_KEYS) {
-    const text = deliveryText(record[key]);
-    if (text) return text;
-  }
-  return "";
-}
-
-/** Success requires delivery text the supplier actually returned. A 200 with no delivery is uncertain and must not be charged or retried. */
-export function interpretRakibBuy(status: number, payload: unknown):
-  | { ok: true; delivery: string; orderId: string }
+/** POST /orders. A 201 with data.id is an accepted order. Delivery is not in this response. */
+export function interpretRakibCreate(status: number, payload: unknown):
+  | { ok: true; orderId: string }
   | { ok: false; uncertain: boolean; error: string } {
-  const refused = "The supplier did not complete the order. The wallet was not charged.";
-  const uncertain = "The supplier did not confirm the order. The wallet was not charged. It is held for reconciliation and was not refunded, because nothing was taken.";
-  if (status === 0 || status === 408 || status === 504) return { ok: false, uncertain: true, error: uncertain };
+  if (status === 0 || status === 408 || status === 504 || status >= 500) return { ok: false, uncertain: true, error: RAKIB_UNCONFIRMED };
   const record = recordOf(payload);
   const nested = record ? recordOf(record.data) : null;
-  const delivery = deliveryFrom(nested) || deliveryFrom(record);
-  const failedFlag = record?.success === false || record?.ok === false || (typeof record?.error === "string" && record.error);
-  if (status < 200 || status >= 300 || failedFlag) {
-    if (status >= 500) return { ok: false, uncertain: true, error: uncertain };
-    return { ok: false, uncertain: false, error: refused };
+  const orderId = numericId(nested) || numericId(record);
+  if ((status === 200 || status === 201) && orderId) return { ok: true, orderId };
+  if (status === 200 || status === 201) return { ok: false, uncertain: true, error: RAKIB_UNCONFIRMED };
+  if (status === 401 || status === 403) return { ok: false, uncertain: false, error: "This product cannot be bought right now. The wallet was not charged." };
+  return { ok: false, uncertain: false, error: RAKIB_REFUSED };
+}
+
+function customerDeliveryLine(part: string) {
+  const line = part.trim();
+  if (!line) return "";
+  if (/^[A-Za-z][^:]{0,40}\s:\s\S+$/.test(line) && line.split(/\s:\s/).length === 2) return line.slice(0, 500);
+  return `Activation details : ${line}`.slice(0, 500);
+}
+
+/** GET /orders/{id}. Only delivery_items.content is customer delivery. The rest of the payload is not. */
+export function readRakibDelivery(payload: unknown) {
+  const record = recordOf(payload);
+  const nested = record ? recordOf(record.data) : null;
+  const lines: string[] = [];
+  for (const box of [nested, record].filter(Boolean) as Record<string, unknown>[]) {
+    const items = box.delivery_items;
+    if (!Array.isArray(items)) continue;
+    for (const item of items) {
+      const row = recordOf(item);
+      const content = row ? textOf(row.content) : textOf(item);
+      if (!content) continue;
+      for (const part of content.split(/\r?\n/)) {
+        const line = customerDeliveryLine(part);
+        if (line) lines.push(line);
+      }
+    }
+    if (lines.length) break;
   }
-  if (!delivery) return { ok: false, uncertain: true, error: uncertain };
-  const orderId = (nested && firstText(nested, ORDER_KEYS)) || (record && firstText(record, ORDER_KEYS)) || "";
-  return { ok: true, delivery, orderId: orderId.slice(0, 80) };
+  return lines.join("\n").slice(0, 4000);
 }
 
 export function readRakibBalance(payload: unknown): { amount: number; currency: string } | null {

@@ -52,6 +52,18 @@ function commentLines(text: string) {
 
 function orderTotal(row: Product, qty: number, comments: string, span: number, posts: number, settings: { usdNgn: number; generalProfit?: number; airtimeProfit?: number; dataProfit?: number; numberProfit?: number; logsProfit?: number; rentProfit?: number }, currency: "NGN" | "USD", usdRate: number) {
   const kind = smmKind(row);
+  if (row.category === "logs" || row.category === "vpn") {
+    const units = Math.max(1, qty);
+    const quote = sellQuote({
+      category: row.category,
+      unitCost: row.cost,
+      currency,
+      usdRate: usdRate || settings.usdNgn,
+      quantity: units,
+      profits: profitsFromSettings(settings),
+    });
+    return { units, price: quote.ok ? quote.charge : Math.round(row.price) * units };
+  }
   if (row.category !== "smm") return { units: qty, price: Math.round(row.price) * Math.max(1, qty) };
   let units = qty;
   if (kind === "package") units = 1;
@@ -243,21 +255,30 @@ export function Marketplace({ kind }: { kind: Shelf }) {
     setBuying(row.id);
     let err = "";
     let lastId = "";
-    if (row.category === "smm") {
-      const res = await buy(row.id, { amount: qty, detail });
-      err = res.error || "";
-      lastId = res.orderId;
-    } else {
-      for (let i = 0; i < qty; i += 1) {
-        const res = await buy(row.id, {});
-        if (res.error) {
-          err = res.error;
-          break;
+    try {
+      if (row.category === "smm") {
+        const res = await buy(row.id, { amount: qty, detail });
+        err = res.error || "";
+        lastId = res.orderId;
+      } else if (row.category === "logs" || row.category === "vpn") {
+        const res = await withTimeout(buy(row.id, { amount: qty }), 45000);
+        err = res.error || "";
+        lastId = res.orderId;
+      } else {
+        for (let i = 0; i < qty; i += 1) {
+          const res = await buy(row.id, {});
+          if (res.error) {
+            err = res.error;
+            break;
+          }
+          if (res.orderId) lastId = res.orderId;
         }
-        if (res.orderId) lastId = res.orderId;
       }
+    } catch {
+      err = "The purchase did not finish in time. The wallet is charged only after the supplier confirms the order. Check order history before trying again.";
+    } finally {
+      setBuying("");
     }
-    setBuying("");
     if (err) toast.error(err);
     else if (lastId) nav({ to: "/purchase-result/$orderId", params: { orderId: lastId } });
     else toast.success("Order placed");
