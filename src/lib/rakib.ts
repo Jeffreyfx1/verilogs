@@ -24,7 +24,6 @@ const NAME_KEYS = ["name", "title"];
 const PRICE_KEYS = ["price", "unit_price"];
 const STOCK_KEYS = ["stock", "available_stock", "quantity", "qty"];
 const IMAGE_KEYS = ["image", "image_url", "logo", "logo_url", "icon", "thumbnail", "thumb", "picture", "photo"];
-const ORDER_KEYS = ["id", "order_id", "orderId"];
 
 export type RakibKind = "vpn" | "textplus";
 
@@ -268,35 +267,63 @@ export function readRakibProducts(payload: unknown, categories: Map<string, Cate
   };
 }
 
-/** Documented create-order body. Only product_id and quantity are sent. */
+/** Documented POST /buy body. The product field is the numeric product id. Quantity is sent once. */
 export function rakibBuyBody(productId: string, quantity: number) {
   const id = Number(String(productId || "").trim());
   if (!Number.isInteger(id) || id < 1) return null;
   const units = Number.isInteger(quantity) && quantity >= 1 && quantity <= 20 ? quantity : 1;
-  return { product_id: id, quantity: units };
+  return { product: id, quantity: units };
 }
 
 const RAKIB_REFUSED = "The supplier did not complete the order. The wallet was not charged.";
 const RAKIB_UNCONFIRMED = "The supplier did not confirm the order. The wallet was not charged. It is held for reconciliation and was not refunded, because nothing was taken.";
 
-function numericId(record: Record<string, unknown> | null) {
-  if (!record) return "";
-  const id = firstText(record, ORDER_KEYS);
+function buyBox(payload: unknown) {
+  const record = recordOf(payload);
+  const nested = record ? recordOf(record.data) : null;
+  for (const box of [record, nested]) {
+    if (!box) continue;
+    if (textOf(box.order_id) || textOf(box.orderId) || Array.isArray(box.keys)) return box;
+  }
+  return record;
+}
+
+function orderIdOf(box: Record<string, unknown> | null) {
+  if (!box) return "";
+  const id = firstText(box, ["order_id", "orderId"]);
   return /^\d+$/.test(id) && Number(id) >= 1 ? id : "";
 }
 
-/** POST /orders. A 201 with data.id is an accepted order. Delivery is not in this response. */
-export function interpretRakibCreate(status: number, payload: unknown):
-  | { ok: true; orderId: string }
-  | { ok: false; uncertain: boolean; error: string } {
-  if (status === 0 || status === 408 || status === 504 || status >= 500) return { ok: false, uncertain: true, error: RAKIB_UNCONFIRMED };
-  const record = recordOf(payload);
-  const nested = record ? recordOf(record.data) : null;
-  const orderId = numericId(nested) || numericId(record);
-  if ((status === 200 || status === 201) && orderId) return { ok: true, orderId };
-  if (status === 200 || status === 201) return { ok: false, uncertain: true, error: RAKIB_UNCONFIRMED };
-  if (status === 401 || status === 403) return { ok: false, uncertain: false, error: "This product cannot be bought right now. The wallet was not charged." };
-  return { ok: false, uncertain: false, error: RAKIB_REFUSED };
+function providerChargeOf(box: Record<string, unknown> | null) {
+  if (!box) return 0;
+  const raw = textOf(box.charge).replace(/,/g, "");
+  const amount = Number(raw.replace(/[^0-9.]/g, ""));
+  if (!Number.isFinite(amount) || amount <= 0) return 0;
+  return Math.round(amount);
+}
+
+function quantityOf(box: Record<string, unknown> | null) {
+  if (!box) return 0;
+  const units = Number(textOf(box.quantity));
+  return Number.isInteger(units) && units >= 1 ? units : 0;
+}
+
+export type RakibBuy =
+  | { ok: true; orderId: string; delivery: string; providerCharge: number; quantity: number }
+  | { ok: false; uncertain: boolean; error: string; orderId: string };
+
+/** POST /buy. Success is an order id plus the keys in that same response. */
+export function interpretRakibBuy(status: number, payload: unknown): RakibBuy {
+  if (status === 0 || status === 408 || status === 504 || status >= 500) return { ok: false, uncertain: true, error: RAKIB_UNCONFIRMED, orderId: "" };
+  const box = buyBox(payload);
+  const orderId = orderIdOf(box);
+  const delivery = readRakibDelivery(payload);
+  if ((status === 200 || status === 201) && orderId && delivery) {
+    return { ok: true, orderId, delivery, providerCharge: providerChargeOf(box), quantity: quantityOf(box) };
+  }
+  if (status === 200 || status === 201) return { ok: false, uncertain: true, error: RAKIB_UNCONFIRMED, orderId };
+  if (status === 401 || status === 403) return { ok: false, uncertain: false, error: "This product cannot be bought right now. The wallet was not charged.", orderId: "" };
+  return { ok: false, uncertain: false, error: RAKIB_REFUSED, orderId: "" };
 }
 
 function customerDeliveryLine(part: string) {
@@ -306,17 +333,15 @@ function customerDeliveryLine(part: string) {
   return `Activation details : ${line}`.slice(0, 500);
 }
 
-/** GET /orders/{id}. Only delivery_items.content is customer delivery. The rest of the payload is not. */
+/** Keys from POST /buy. Charge, product name and order id are not customer delivery. */
 export function readRakibDelivery(payload: unknown) {
   const record = recordOf(payload);
   const nested = record ? recordOf(record.data) : null;
   const lines: string[] = [];
-  for (const box of [nested, record].filter(Boolean) as Record<string, unknown>[]) {
-    const items = box.delivery_items;
-    if (!Array.isArray(items)) continue;
-    for (const item of items) {
-      const row = recordOf(item);
-      const content = row ? textOf(row.content) : textOf(item);
+  for (const box of [record, nested]) {
+    if (!box || !Array.isArray(box.keys)) continue;
+    for (const item of box.keys) {
+      const content = textOf(item);
       if (!content) continue;
       for (const part of content.split(/\r?\n/)) {
         const line = customerDeliveryLine(part);

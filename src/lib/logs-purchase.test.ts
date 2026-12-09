@@ -84,56 +84,58 @@ test("logs and vpn on AccsZone use the saved key and one purchase call", async (
   }
 });
 
-test("RakibSocials orders use POST /orders and then reads delivery", async () => {
-  const calls: { url: string; method: string; auth: string; body: string }[] = [];
+test("RakibSocials purchases use one POST /buy and read the returned keys", async () => {
+  const calls: { url: string; method: string; auth: string; type: string; body: string }[] = [];
   const original = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = String(init?.method || "GET");
-    calls.push({ url, method, auth: String(new Headers(init?.headers).get("Authorization") || ""), body: String(init?.body || "") });
-    if (method === "POST" && url.endsWith("/orders")) {
+    const headers = new Headers(init?.headers);
+    calls.push({ url, method, auth: String(headers.get("Authorization") || ""), type: String(headers.get("Content-Type") || ""), body: String(init?.body || "") });
+    if (method === "POST" && url.endsWith("/buy")) {
       return new Response(JSON.stringify({
-        message: "Order created successfully.",
-        data: { id: 44, status: "pending", total_price: "1500", quantity: 1, product: { id: 8841, name: "Proton VPN 30 Days", price: "1500" } },
-      }), { status: 201 });
-    }
-    if (method === "GET" && url.endsWith("/orders/44")) {
-      return new Response(JSON.stringify({
-        data: { id: 44, status: "completed", delivery_items: [{ id: 1, content: "proton-license" }] },
+        order_id: 77213,
+        product: "Proton VPN 30 Days",
+        quantity: 2,
+        charge: "7000.00",
+        keys: ["proton-license", "Email : ada@mail.com"],
       }), { status: 200 });
     }
     return new Response("{}", { status: 404 });
   }) as typeof fetch;
   try {
     const placed = await placeOnProvider({
-      product: { ...product, category: "vpn", name: "Proton VPN 30 Days", externalId: "8841" },
+      product: { ...product, category: "vpn", name: "Proton VPN 30 Days", externalId: "128" },
       provider: { ...provider, id: "prov_rakib", name: "RakibSocials", baseUrl: "https://rakibsocials.com/api/v1", currency: "NGN" },
       apiKey: "rakib-secret",
       phone: "",
-      amount: 1,
+      amount: 2,
       clientReference: "once-rakib",
     });
     assert.equal(placed.ok, true);
     if (placed.ok) {
-      assert.equal(placed.delivery, "Activation details : proton-license");
-      assert.equal(placed.providerRef, "44");
+      assert.equal(placed.delivery, "Activation details : proton-license\nEmail : ada@mail.com");
+      assert.equal(placed.providerRef, "77213");
+      assert.equal(placed.cost, 7000);
+      assert.equal(String(placed.delivery).includes("7000"), false);
+      assert.equal(String(placed.delivery).includes("rakib"), false);
     }
-    assert.equal(calls.length, 2);
-    assert.equal(calls[0].url, "https://rakibsocials.com/api/v1/orders");
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, "https://rakibsocials.com/api/v1/buy");
     assert.equal(calls[0].method, "POST");
     assert.equal(calls[0].auth, "Bearer rakib-secret");
-    assert.equal(calls[0].body, JSON.stringify({ product_id: 8841, quantity: 1 }));
+    assert.equal(calls[0].type, "application/json");
+    assert.equal(calls[0].body, JSON.stringify({ product: 128, quantity: 2 }));
     assert.equal(calls[0].body.includes("client_reference"), false);
+    assert.equal(calls[0].body.includes("product_id"), false);
     assert.equal(calls[0].body.includes("rakib-secret"), false);
-    assert.equal(calls[1].url, "https://rakibsocials.com/api/v1/orders/44");
-    assert.equal(calls[1].method, "GET");
-    assert.equal(calls.some((call) => call.url.includes("/buy") || call.url.includes("/balance") || call.url.includes("accszone.com")), false);
+    assert.equal(calls.some((call) => call.method === "GET" || call.url.includes("/orders") || call.url.includes("/balance") || call.url.includes("accszone.com")), false);
   } finally {
     globalThis.fetch = original;
   }
 });
 
-test("a RakibSocials refusal does not fetch delivery or charge", async () => {
+test("a RakibSocials refusal does not charge and is not fetched again", async () => {
   const calls: string[] = [];
   const original = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -157,22 +159,22 @@ test("a RakibSocials refusal does not fetch delivery or charge", async () => {
       assert.equal(placed.error.includes("out of stock"), false);
       assert.equal(placed.error.includes("rakib-secret"), false);
     }
-    assert.deepEqual(calls, ["POST https://rakibsocials.com/api/v1/orders"]);
+    assert.deepEqual(calls, ["POST https://rakibsocials.com/api/v1/buy"]);
   } finally {
     globalThis.fetch = original;
   }
 });
 
-test("a created RakibSocials order without delivery is held and not ordered again", async () => {
+test("a RakibSocials buy with an order id but no keys is held and not ordered again", async () => {
   let posts = 0;
   const original = globalThis.fetch;
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
     const method = String(init?.method || "GET");
     if (method === "POST") {
       posts += 1;
-      return new Response(JSON.stringify({ message: "Order created successfully.", data: { id: 90, status: "pending", quantity: 1 } }), { status: 201 });
+      return new Response(JSON.stringify({ order_id: 90, product: "Proton VPN", quantity: 1, charge: "1500.00", keys: [] }), { status: 200 });
     }
-    return new Response(JSON.stringify({ data: { id: 90, status: "pending", delivery_items: [] } }), { status: 200 });
+    return new Response("{}", { status: 500 });
   }) as typeof fetch;
   try {
     const placed = await placeOnProvider({
@@ -197,7 +199,7 @@ test("a created RakibSocials order without delivery is held and not ordered agai
   }
 });
 
-test("a RakibSocials timeout is uncertain and does not look like success", async () => {
+test("a RakibSocials timeout or rejected credential is not a second purchase", async () => {
   let calls = 0;
   const original = globalThis.fetch;
   globalThis.fetch = (async () => {
@@ -221,6 +223,38 @@ test("a RakibSocials timeout is uncertain and does not look like success", async
       assert.match(placed.error, /reconciliation/i);
       assert.equal(placed.error.includes("rakib-secret"), false);
     }
+  } finally {
+    globalThis.fetch = original;
+  }
+  calls = 0;
+  globalThis.fetch = (async () => {
+    calls += 1;
+    return new Response(JSON.stringify({ message: "bad key" }), { status: 401 });
+  }) as typeof fetch;
+  try {
+    const denied = await placeOnProvider({
+      product,
+      provider: { ...provider, name: "RakibSocials", baseUrl: "https://rakibsocials.com/api/v1", currency: "NGN" },
+      apiKey: "rakib-secret",
+      phone: "",
+      amount: 1,
+    });
+    assert.equal(calls, 1);
+    assert.equal(denied.ok, false);
+    if (!denied.ok) {
+      assert.equal(denied.uncertain, false);
+      assert.match(denied.error, /not charged/i);
+      assert.equal(denied.error.includes("rakib-secret"), false);
+    }
+    const skipped = await placeOnProvider({
+      product: { ...product, externalId: "proton" },
+      provider: { ...provider, name: "RakibSocials", baseUrl: "https://rakibsocials.com/api/v1", currency: "NGN" },
+      apiKey: "rakib-secret",
+      phone: "",
+      amount: 1,
+    });
+    assert.equal(calls, 1);
+    assert.equal(skipped.ok, false);
   } finally {
     globalThis.fetch = original;
   }

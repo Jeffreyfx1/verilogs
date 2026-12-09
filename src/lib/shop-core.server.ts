@@ -658,126 +658,17 @@ export async function connectGoogle(profile: { email: string; name: string }) {
 }
 
 async function settleRakibHold(
-  doc: Data,
-  user: { id: string; balance: number },
-  quoted: Product,
-  provider: { id: string; name: string; baseUrl: string; currency?: string; usdRate?: number },
-  key: string,
+  _doc: Data,
+  _user: { id: string; balance: number },
+  _quoted: Product,
+  _provider: { id: string; name: string; baseUrl: string; currency?: string; usdRate?: number },
+  _key: string,
 ): Promise<{ error: string | null; data: Data; orderId: string } | null> {
-  const sql = await getSql();
-  const rows = await sql.query<{ status: string; provider_order_id: string; detail: string; amount: number; user_id: string; product_id: string }>(
-    "select status, provider_order_id, detail, amount, user_id, product_id from shop_idempotency where key = $1",
-    [key],
-  );
-  const row = rows[0];
-  if (!row || row.status !== "needs_review" || row.user_id !== user.id || row.product_id !== quoted.id) return null;
-  if (!String(row.detail || "").includes("rakib-pending") || !/^\d+$/.test(row.provider_order_id || "")) return null;
-  const { resolvePurchaseCredentials } = await import("@/lib/provider-map.server");
-  const credentials = await resolvePurchaseCredentials(provider.id, quoted.category);
-  if (!credentials.apiKey) return null;
-  const { pullRakibDelivery } = await import("@/lib/fulfill.server");
-  const pulled = await pullRakibDelivery(provider.baseUrl, credentials.apiKey, row.provider_order_id);
-  if (!pulled.delivery) return null;
-  const charge = Math.round(Number(row.amount) || 0);
-  if (charge <= 0) return null;
-  if (user.balance < charge) {
-    return { error: "The supplier has the order, but the wallet balance is no longer enough to finish it. It stays in reconciliation and was not charged again.", data: doc, orderId: "" };
-  }
-  const currency = provider.currency === "NGN" ? "NGN" : "USD";
-  let cost = 0;
-  for (let units = 1; units <= 20; units += 1) {
-    const quote = sellQuote({
-      category: quoted.category,
-      unitCost: quoted.cost,
-      currency,
-      usdRate: provider.usdRate || doc.settings.usdNgn,
-      quantity: units,
-      profits: profitsFromSettings(doc.settings),
-    });
-    if (quote.ok && quote.charge === charge) {
-      cost = quote.costNgn;
-      break;
-    }
-  }
-  if (!cost) cost = Math.max(0, charge);
-  const gain = charge - cost;
-  const ledgerRef = "purchase:" + key;
-  const debited = await debitBalance(user.id, charge, ledgerRef, quoted.name);
-  if (!debited.ok) return { error: "The supplier confirmed the delivery, but the wallet update did not finish. It stays in reconciliation and will not be charged twice.", data: doc, orderId: "" };
-  const ready = { ...doc, products: [quoted], users: doc.users.map((item) => (item.id === user.id ? { ...item, balance: debited.balance + charge } : item)) };
-  const bought = buyProduct(ready, user.id, quoted.id, {
-    amount: charge,
-    charge,
-    cost,
-    gain,
-    code: pulled.delivery,
-    providerOrderId: row.provider_order_id,
-    status: "completed",
-    delivery: pulled.delivery,
-    country: quoted.country,
-    service: quoted.service,
-  });
-  if (bought.error || !bought.data.orders[0]) {
-    await markPurchaseKey(key, "needs_reconcile", {
-      providerOrderId: row.provider_order_id,
-      amount: charge,
-      detail: JSON.stringify({ title: quoted.name, category: quoted.category, code: pulled.delivery, status: "completed", cost, gain, detail: "" }),
-    });
-    return { error: "The supplier confirmed the delivery. The wallet debit is recorded and the order will be reconciled.", data: doc, orderId: "" };
-  }
-  const data = {
-    ...bought.data,
-    products: [] as Data["products"],
-    users: bought.data.users.map((item) => (item.id === user.id ? { ...item, balance: debited.balance } : item)),
-  };
-  const order = data.orders[0];
-  await markPurchaseKey(key, "completed", { orderId: order?.id || "", providerOrderId: row.provider_order_id, amount: charge });
-  if (order) {
-    try {
-      const host = (() => { try { return new URL(provider.baseUrl).hostname; } catch { return ""; } })();
-      const { rememberFulfilment } = await import("@/lib/fulfilment.server");
-      await rememberFulfilment({
-        orderId: order.id,
-        userId: user.id,
-        category: order.category,
-        title: order.title,
-        providerId: provider.id,
-        provider: host,
-        providerRef: row.provider_order_id,
-        phone: "",
-        country: order.country || "",
-        service: order.service || "",
-        delivery: pulled.delivery,
-        status: order.status,
-      });
-    } catch (err) {
-      console.error("fulfilment save skipped", err instanceof Error ? err.message : err);
-    }
-    await settleReferral({ buyerId: user.id, orderId: order.id, amount: charge, profit: gain, orderStatus: order.status });
-  }
-  return { error: null, data, orderId: order?.id || "" };
+  return null;
 }
 
 export async function settleOpenRakib(doc: Data): Promise<{ doc: Data; changed: boolean }> {
-  const sql = await getSql();
-  const rows = await sql.query<{ key: string; user_id: string; product_id: string }>(
-    "select key, user_id, product_id from shop_idempotency where status = 'needs_review' and detail like '%rakib-pending%' and provider_order_id <> '' order by created_at asc limit 3",
-  );
-  if (!rows.length) return { doc, changed: false };
-  let next = doc;
-  let changed = false;
-  for (const row of rows) {
-    const found = await readProduct(row.product_id);
-    const quoted = found ? quoteProduct(found, next) : null;
-    const provider = quoted ? next.providers.find((item) => item.id === quoted.providerId && item.enabled) : null;
-    const user = next.users.find((item) => item.id === row.user_id);
-    if (!quoted || !provider || !user) continue;
-    const settled = await settleRakibHold(next, user, quoted, provider, row.key);
-    if (!settled?.orderId) continue;
-    next = settled.data;
-    changed = true;
-  }
-  return { doc: next, changed };
+  return { doc, changed: false };
 }
 
 async function completePurchase(doc: Data, userId: string | null, productId: string, extra: { phone?: string; amount?: number; detail?: string; idempotencyKey?: string }) {

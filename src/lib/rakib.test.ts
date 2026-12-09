@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
-import { interpretRakibCreate, rakibBuyBody, rakibImage, rakibKind, readRakibCategories, readRakibDelivery, readRakibProducts, supplierCanAfford } from "./rakib.ts";
+import { interpretRakibBuy, rakibBuyBody, rakibImage, rakibKind, readRakibCategories, readRakibDelivery, readRakibProducts, supplierCanAfford } from "./rakib.ts";
 
 // These fixtures are mocked. They are not a live RakibSocials response, and no purchase was sent.
 
@@ -84,52 +85,69 @@ test("nested product pages and relative logos are read only when the fields exis
   assert.equal(rakibImage("/etc/passwd"), "");
 });
 
-test("the documented order body sends product id and quantity only", () => {
-  const body = rakibBuyBody("10", 2);
-  assert.deepEqual(body, { product_id: 10, quantity: 2 });
-  assert.equal(rakibBuyBody("10", 2)?.product_id, rakibBuyBody("10", 2)?.product_id);
+test("the documented buy body sends the product id and quantity only", () => {
+  const body = rakibBuyBody("128", 2);
+  assert.deepEqual(body, { product: 128, quantity: 2 });
+  assert.equal("product_id" in (body || {}), false);
   assert.equal("client_reference" in (body || {}), false);
   assert.equal(rakibBuyBody("proton", 1), null);
   assert.equal(rakibBuyBody("0", 1), null);
-  const created = interpretRakibCreate(201, {
-    message: "Order created successfully.",
-    data: { id: 44, status: "pending", total_price: "1500", quantity: 1, product: { id: 10, name: "Proton VPN 30 Days", price: "1500" } },
+  const created = interpretRakibBuy(200, {
+    order_id: 77213,
+    product: "Facebook 2025",
+    quantity: 2,
+    charge: "7000.00",
+    keys: ["purchased product information", "Email : ada@mail.com"],
   });
   assert.equal(created.ok, true);
   if (!created.ok) return;
-  assert.equal(created.orderId, "44");
-  const delivery = readRakibDelivery({
-    data: {
-      id: 44,
-      status: "pending",
-      total_price: "1500",
-      product: { id: 10, name: "Proton VPN 30 Days", price: "1500" },
-      delivery_items: [{ id: 7, content: "proton-key-1" }, { id: 8, content: "Email : ada@mail.com" }],
-    },
-  });
-  assert.equal(delivery, "Activation details : proton-key-1\nEmail : ada@mail.com");
-  assert.equal(delivery.includes("1500"), false);
-  assert.equal(delivery.includes("pending"), false);
+  assert.equal(created.orderId, "77213");
+  assert.equal(created.quantity, 2);
+  assert.equal(created.providerCharge, 7000);
+  assert.equal(created.delivery, "Activation details : purchased product information\nEmail : ada@mail.com");
+  assert.equal(created.delivery.includes("7000"), false);
+  assert.equal(created.delivery.includes("Facebook"), false);
+  assert.equal(created.delivery.includes("77213"), false);
 });
 
-test("a refused or unclear order response is not a successful delivery", () => {
-  const refused = interpretRakibCreate(422, { message: "The product is out of stock.", errors: { product_id: ["invalid"] } });
+test("a refused or unclear buy response is not a successful delivery", () => {
+  const refused = interpretRakibBuy(422, { message: "The product is out of stock.", errors: { product: ["invalid"] } });
   assert.equal(refused.ok, false);
   if (refused.ok) return;
   assert.equal(refused.uncertain, false);
+  assert.equal(refused.orderId, "");
   assert.equal(refused.error.includes("rakibsocials"), false);
   assert.equal(refused.error.includes("out of stock"), false);
   assert.match(refused.error, /wallet was not charged/i);
-  const missing = interpretRakibCreate(201, { message: "Order created successfully.", data: { status: "pending" } });
+  const missing = interpretRakibBuy(200, { order_id: 90, product: "Proton VPN", quantity: 1, charge: "1500.00", keys: [] });
   assert.equal(missing.ok, false);
   if (missing.ok) return;
   assert.equal(missing.uncertain, true);
-  const down = interpretRakibCreate(503, {});
+  assert.equal(missing.orderId, "90");
+  const down = interpretRakibBuy(503, {});
   assert.equal(down.ok, false);
   if (down.ok) return;
   assert.equal(down.uncertain, true);
-  const empty = readRakibDelivery({ data: { id: 44, status: "pending", delivery_items: [] } });
-  assert.equal(empty, "");
+  const denied = interpretRakibBuy(401, { message: "Invalid token secret-value" });
+  assert.equal(denied.ok, false);
+  if (denied.ok) return;
+  assert.equal(denied.uncertain, false);
+  assert.equal(denied.error.includes("secret-value"), false);
+  assert.equal(readRakibDelivery({ order_id: 44, charge: "1500.00", keys: [] }), "");
+  const wrapped = interpretRakibBuy(201, { data: { order_id: 15, charge: "1400", quantity: 1, product: "Nord VPN", keys: ["license-key"] } });
+  assert.equal(wrapped.ok, true);
+  if (!wrapped.ok) return;
+  assert.equal(wrapped.orderId, "15");
+  assert.equal(wrapped.delivery, "Activation details : license-key");
+  assert.equal(wrapped.providerCharge, 1400);
+});
+
+test("catalogue reads stay on GET and purchases are not sent there", () => {
+  const source = readFileSync(new URL("./logs-import.server.ts", import.meta.url), "utf8");
+  assert.match(source, /rakibGet\(row, "\/categories"/);
+  assert.match(source, /\/products"/);
+  assert.match(source, /method: "GET"/);
+  assert.equal(source.includes("/buy"), false);
 });
 
 test("supplier balance blocks a purchase only when the number and currency can be compared", () => {

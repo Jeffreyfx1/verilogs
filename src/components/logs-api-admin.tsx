@@ -158,7 +158,7 @@ export function LogsApiAdmin() {
                 <p className="font-bold">{row.name} {row.enabled ? "" : "· disabled"}</p>
                 <p className="text-xs text-muted">{row.method} {row.baseUrl}{row.productsPath} · {row.hasKey ? "key saved" : "no key"} · {row.lastImported} imported{row.lastUpdated ? ` · catalogue ${row.lastUpdated}` : ""}</p>
                 {row.lastError ? <p className="text-xs text-danger">{row.lastError}</p> : null}
-                {row.baseUrl.includes("rakibsocials.com") ? <p className="text-xs text-muted">VPN and TextPlus only. Purchases use the documented order endpoint. The key is not shown.</p> : null}
+                {row.baseUrl.includes("rakibsocials.com") ? <p className="text-xs text-muted">VPN and TextPlus only. Purchases use one POST to the documented buy path. The key is not shown.</p> : null}
                 {row.baseUrl.includes("rakibsocials.com") ? <RakibMonitor report={rakib.find((item) => item.id === row.id)} /> : null}
               </div>
               <div className="flex flex-wrap gap-2">
