@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Button, Field, inputClass } from "@/components/ui";
-import { ACCSZONE_MAP, ACCSZONE_PAGE } from "@/lib/logs-map";
+import { ACCSZONE_MAP, ACCSZONE_PAGE, logoSlot } from "@/lib/logs-map";
 import { naira } from "@/lib/money";
 import { logProviders, previewLogProvider, rakibPurchaseReport, refreshLogos, removeLogProvider, runLogImport, saveLogProvider, saveProductLogo, testLogProvider } from "@/lib/shop-fns";
 
@@ -77,6 +77,7 @@ export function LogsApiAdmin() {
   const [busy, setBusy] = useState("");
   const [gaps, setGaps] = useState<Record<string, { missing: number; categories: string[] }>>({});
   const [logoId, setLogoId] = useState("");
+  const [logoUrl, setLogoUrl] = useState("");
   const [rakib, setRakib] = useState<RakibReport[]>([]);
 
   const load = () => {
@@ -180,25 +181,19 @@ export function LogsApiAdmin() {
           </article>
         ))}
       </div>
-      {preview.length ? (
-        <div className="mt-4 grid gap-2">
-          <h3 className="font-bold">Preview · not imported yet</h3>
-          {preview.map((row) => (
-            <article key={row.name + row.price} className="flex gap-3 rounded-xl border border-line p-3">
-              {row.imageUrl ? <img src={row.imageUrl} alt="" className="size-12 rounded-lg object-contain" /> : <span className="flex size-12 items-center justify-center rounded-lg bg-paper text-xs">No logo</span>}
-              <div>
-                <p className="font-bold">{row.name}</p>
-                <p className="text-xs text-muted">{[row.category, row.subcategory].filter(Boolean).join(" · ") || "No category"} · provider {row.price}</p>
-                <p className="text-sm">{row.description || "No description supplied."}</p>
-              </div>
-            </article>
-          ))}
-        </div>
-      ) : null}
+      {preview.length ? <LogsPreview rows={preview} /> : null}
       <div className="mt-4 grid gap-3 md:grid-cols-[1fr_1fr_auto] md:items-end">
         <Field label="Manual logo override" hint="Product id. This changes only the logo."><input className={inputClass} value={logoId} onChange={(e) => setLogoId(e.target.value)} placeholder="Product id" /></Field>
         <Field label="HTTPS logo URL"><input className={inputClass} value={logoUrl} onChange={(e) => setLogoUrl(e.target.value)} placeholder="https://" /></Field>
-        <Button tone="soft" onClick={() => void saveProductLogo({ data: { id: logoId.trim(), imageUrl: logoUrl.trim() } }).then((res) => res.error ? toast.error(res.error) : toast.success("Logo saved. The product itself was not changed."))}>Save logo</Button>
+        <Button tone="soft" onClick={() => {
+          const id = logoId.trim();
+          const imageUrl = logoSlot(logoUrl);
+          if (!id || !imageUrl) {
+            toast.error("Enter a product and an https logo URL from the provider.");
+            return;
+          }
+          void saveProductLogo({ data: { id, imageUrl } }).then((res) => res.error ? toast.error(res.error) : toast.success("Logo saved. The product itself was not changed.")).catch(() => toast.error("Could not save that logo."));
+        }}>Save logo</Button>
       </div>
       <div className="mt-4 grid gap-3 md:grid-cols-2">
         <Field label="Provider name"><input className={inputClass} value={form.name} onChange={(e) => set("name", e.target.value)} placeholder="AccsZone" /></Field>
@@ -253,6 +248,32 @@ export function LogsApiAdmin() {
       </div>
     </section>
   );
+}
+
+export function LogsPreview({ rows }: { rows: Array<{ name: string; description: string; imageUrl: string; category: string; subcategory: string; price: number }> }) {
+  if (!rows.length) return null;
+  return (
+    <div className="mt-4 grid gap-2">
+      <h3 className="font-bold">Preview · not imported yet</h3>
+      {rows.map((row) => (
+        <article key={row.name + row.price} className="flex gap-3 rounded-xl border border-line p-3">
+          <ProviderLogo src={row.imageUrl} />
+          <div>
+            <p className="font-bold">{row.name}</p>
+            <p className="text-xs text-muted">{[row.category, row.subcategory].filter(Boolean).join(" · ") || "No category"} · provider {row.price}</p>
+            <p className="text-sm">{row.description || "No description supplied."}</p>
+          </div>
+        </article>
+      ))}
+    </div>
+  );
+}
+
+function ProviderLogo({ src }: { src: string }) {
+  const [failed, setFailed] = useState("");
+  const url = logoSlot(src, failed);
+  if (!url) return <span className="flex size-12 items-center justify-center rounded-lg bg-paper text-xs">No logo</span>;
+  return <img src={url} alt="" className="size-12 rounded-lg object-contain" onError={() => setFailed(url)} />;
 }
 
 function RakibMonitor({ report }: { report?: RakibReport }) {

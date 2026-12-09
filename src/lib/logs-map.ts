@@ -148,6 +148,13 @@ export function publicImage(value: string) {
   }
 }
 
+/** Usable logo, or nothing when the provider omitted one or the image request failed. */
+export function logoSlot(src: string, failedUrl = "") {
+  const url = publicImage(src || "");
+  if (!url || (failedUrl && failedUrl === url)) return "";
+  return url;
+}
+
 /** Prefer the mapped field, then any logo the provider actually returned. */
 export function logoFromRecord(record: Record<string, unknown>, preferredPath = ""): string {
   const preferred = preferredPath ? publicImage(imageText(dig(record, preferredPath))) : "";

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mapLogProducts, publicHttpsUrl, publicImage, ACCSZONE_MAP } from "./logs-map.ts";
+import { mapLogProducts, publicHttpsUrl, publicImage, logoSlot, ACCSZONE_MAP } from "./logs-map.ts";
 
 test("maps nested provider fields and drops credential-looking text", () => {
   const rows = mapLogProducts({
@@ -43,4 +43,16 @@ test("blocks private provider URLs", () => {
   assert.equal(publicHttpsUrl("http://accszone.com/api", "/listings").ok, false);
   assert.equal(publicHttpsUrl("https://127.0.0.1/api", "/listings").ok, false);
   assert.equal(publicHttpsUrl("https://accszone.com/api/v1", "/listings").ok, true);
+});
+
+test("a missing or failed logo is not shown and is not replaced", () => {
+  const accs = "https://accszone.com/uploads/accs.png";
+  const rakib = "https://rakibsocials.com/uploads/vpn.png";
+  assert.equal(logoSlot(accs), accs);
+  assert.equal(logoSlot(rakib), rakib);
+  assert.equal(logoSlot(""), "");
+  assert.equal(logoSlot("http://cdn.example.com/plain.png"), "");
+  assert.equal(logoSlot("not-a-url"), "");
+  assert.equal(logoSlot(accs, accs), "");
+  assert.equal(logoSlot(rakib, "https://other.example/missing.png"), rakib);
 });
