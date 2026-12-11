@@ -2,7 +2,7 @@ import { nairaCost, type Product, type Provider } from "@/lib/catalog";
 import { instakingOrderFields, instakingPost, isInstakingHost, readSmmDetail } from "@/lib/instaking";
 import { easternWallToIso } from "@/lib/number-live";
 import { SMM_CLOSED, smmSalesOpen } from "@/lib/purchase-history";
-import { interpretRakibBuy, isRakibHost, rakibBuyBody, summarizeRakibFailure } from "@/lib/rakib";
+import { interpretRakibBuy, isRakibHost, RAKIB_PENDING, RAKIB_UNCONFIRMED, rakibBuyBody, summarizeRakibFailure } from "@/lib/rakib";
 
 export type Placement =
   | { ok: true; phone: string; ref: string; waiting: boolean; cost: number; delivery?: string; providerRef?: string; expiresAt?: string }
@@ -245,9 +245,6 @@ export async function placeOnProvider(input: { product: Product; provider: Provi
 
   return { ok: false, error: "This API is connected for prices, but the buy call is not set yet. The wallet was not charged." };
 }
-
-const RAKIB_UNCONFIRMED = "The supplier did not confirm the order. The wallet was not charged. It is held for reconciliation and was not refunded, because nothing was taken.";
-const RAKIB_PENDING = "This order is being verified. The wallet was not charged. It is held for reconciliation and will not be purchased again.";
 
 async function placeRakib(input: { product: Product; provider: Provider; apiKey: string; amount: number; clientReference?: string }, cost: number): Promise<Placement> {
   const productId = String(input.product.externalId || "").trim();

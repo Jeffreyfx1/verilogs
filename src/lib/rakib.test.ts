@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { interpretRakibBuy, rakibAttemptDecision, rakibBuyBody, rakibImage, rakibKind, readRakibCategories, readRakibDelivery, readRakibProducts, summarizeRakibFailure, supplierCanAfford } from "./rakib.ts";
+import { interpretRakibBuy, pinsPurchaseKey, rakibAttemptDecision, rakibBuyBody, rakibImage, rakibKind, readRakibCategories, readRakibDelivery, readRakibProducts, RAKIB_RETRY, RAKIB_UNCONFIRMED, summarizeRakibFailure, supplierCanAfford } from "./rakib.ts";
 
 // These fixtures are mocked. They are not a live RakibSocials response, and no purchase was sent.
 
@@ -190,15 +190,22 @@ test("a refused or unclear buy response is not a successful delivery", () => {
   assert.equal(keysOnly.delivery, "Activation details : license-line");
 });
 
-test("an open Rakib attempt is not purchased again", () => {
+test("an open Rakib attempt does not block a different purchase", () => {
   const now = Date.parse("2026-12-11T04:00:00.000Z");
-  assert.equal(rakibAttemptDecision([], now), "send");
-  assert.equal(rakibAttemptDecision([{ status: "failed", createdAt: "2026-12-11T03:00:00.000Z" }], now), "send");
-  assert.equal(rakibAttemptDecision([{ status: "completed", createdAt: "2026-12-11T03:00:00.000Z" }], now), "send");
-  assert.equal(rakibAttemptDecision([{ status: "started", createdAt: "2026-12-11T03:59:30.000Z" }], now), "busy");
-  assert.equal(rakibAttemptDecision([{ status: "started", createdAt: "2026-12-11T03:00:00.000Z" }], now), "hold");
-  assert.equal(rakibAttemptDecision([{ status: "needs_review", createdAt: "2026-12-11T03:59:30.000Z" }], now), "hold");
-  assert.equal(rakibAttemptDecision([{ status: "needs_reconcile", createdAt: "2026-12-11T03:00:00.000Z" }], now), "hold");
+  const stale = [
+    { status: "failed", createdAt: "2026-12-11T03:00:00.000Z" },
+    { status: "completed", createdAt: "2026-12-11T03:00:00.000Z" },
+    { status: "started", createdAt: "2026-12-11T03:59:30.000Z" },
+    { status: "started", createdAt: "2026-12-11T03:00:00.000Z" },
+    { status: "needs_review", createdAt: "2026-12-11T03:59:30.000Z", providerOrderId: "90" },
+    { status: "needs_reconcile", createdAt: "2026-12-11T03:00:00.000Z" },
+  ];
+  assert.equal(rakibAttemptDecision(stale, now), "send");
+  assert.equal(pinsPurchaseKey(RAKIB_UNCONFIRMED), false);
+  assert.equal(pinsPurchaseKey(RAKIB_RETRY), false);
+  assert.equal(pinsPurchaseKey("This purchase is already processing."), true);
+  assert.match(RAKIB_UNCONFIRMED, /not charged/i);
+  assert.match(RAKIB_RETRY, /not sent again/i);
 });
 
 test("catalogue reads stay on GET and purchases are not sent there", () => {

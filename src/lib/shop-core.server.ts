@@ -20,7 +20,7 @@ import { mergeServicePrices } from "@/lib/service-search";
 import { isPureGreeting, mentionedCountry, mentionedService } from "@/lib/vera-mind";
 import { applyLiveToOrder, getatextCancelResult, mapGetaTextRental, orderIsOpen } from "@/lib/number-live";
 import { placeOnProvider } from "@/lib/fulfill.server";
-import { rakibAttemptDecision } from "@/lib/rakib";
+import { RAKIB_RETRY } from "@/lib/rakib";
 import {
   clearProducts,
   countExistingProducts,
@@ -754,10 +754,22 @@ async function completePurchase(doc: Data, userId: string | null, productId: str
       const previous = await sql.query<{ order_id: string }>("select order_id from shop_idempotency where key = $1", [key]);
       return { error: null, data: doc, orderId: previous[0]?.order_id || "" };
     }
-    if (gate === "busy") return { error: "This purchase is already processing.", data: doc };
+    if (gate === "busy") {
+      if (rakib && key) {
+        const sql = await getSql();
+        const own = await sql.query<{ status: string; created_at: string }>("select status, created_at::text as created_at from shop_idempotency where key = $1", [key]);
+        const age = Date.now() - Date.parse(own[0]?.created_at || "");
+        if (own[0]?.status === "started" && (!Number.isFinite(age) || age >= 90_000)) {
+          await markPurchaseKey(key, "needs_review", { detail: "Stale in-flight attempt flagged for manual review. It was not sent again and does not block a new purchase." });
+          return { error: RAKIB_RETRY, data: doc };
+        }
+      }
+      return { error: "This purchase is already processing.", data: doc };
+    }
     if (gate === "review") {
       const settled = await settleRakibHold(doc, user, quoted, provider, key);
       if (settled) return settled;
+      if (rakib) return { error: RAKIB_RETRY, data: doc };
       return { error: "This purchase is already in reconciliation. The wallet was not charged again.", data: doc };
     }
   }
@@ -774,27 +786,12 @@ async function completePurchase(doc: Data, userId: string | null, productId: str
     return { error: "This product is not connected to a provider with saved credentials, so the order was not sent and the wallet was not charged.", data: doc };
   }
   if (quoted.category === "vpn" && !apiKey) return { error: "VPN is coming soon.", data: doc };
-  if (rakib) {
+  if (rakib && key) {
     const sql = await getSql();
-    const rows = await sql.query<{ status: string; created_at: string; provider_order_id: string }>(
-      `select status, created_at::text as created_at, provider_order_id
-       from shop_idempotency
-       where user_id = $1 and product_id = $2 and key <> $3
-         and status in ('needs_review', 'needs_reconcile', 'started')
-       order by created_at desc
-       limit 10`,
-      [user.id, quoted.id, key],
+    await sql.query(
+      "update shop_idempotency set detail = $2 where key = $1 and status = 'started' and detail = ''",
+      [key, `rakib product ${supplierId} quantity ${quantity}`.slice(0, 180)],
     );
-    const decision = rakibAttemptDecision(rows.map((row) => ({ status: row.status, createdAt: row.created_at, providerOrderId: row.provider_order_id || "" })));
-    if (decision !== "send") {
-      if (key && decision === "hold") await markPurchaseKey(key, "needs_review", { detail: "rakib-pending Already in reconciliation. Not purchased again." });
-      if (key && decision === "busy") await markPurchaseKey(key, "failed", { detail: "Already processing. Not purchased again." });
-      return {
-        error: decision === "hold" ? "This purchase is already in reconciliation. The wallet was not charged again." : "This purchase is already processing.",
-        data: doc,
-      };
-    }
-    if (key) await sql.query("update shop_idempotency set detail = $2 where key = $1 and status = 'started'", [key, `rakib product ${supplierId} quantity ${quantity}`.slice(0, 180)]);
   }
   let reserved = false;
   if (logsLike) {
@@ -825,6 +822,7 @@ async function completePurchase(doc: Data, userId: string | null, productId: str
   }
   if (logsLike && !String(placed.delivery || "").trim()) {
     if (key) await markPurchaseKey(key, "needs_review", { providerOrderId: placed.providerRef || "", amount: charge, detail: "Supplier response had no delivery text" });
+    if (rakib) return { error: RAKIB_RETRY, data: doc };
     return { error: "The supplier did not return delivery information. The wallet was not charged. It is held for reconciliation and will not be purchased again.", data: doc };
   }
   const cost = placed.cost > 0 ? placed.cost : priced.costNgn;

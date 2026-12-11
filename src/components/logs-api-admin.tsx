@@ -283,6 +283,7 @@ function RakibMonitor({ report }: { report?: RakibReport }) {
   return (
     <div className="mt-2 space-y-1 rounded-lg bg-paper px-3 py-2">
       <p className="text-xs font-extrabold">Purchase monitor</p>
+      <p className="text-xs text-muted">An old unconfirmed attempt stays here for manual review. It does not block a new purchase.</p>
       {line("Catalogue", report.connected ? `Connected · ${report.catalogueStatus}` : (report.catalogueStatus || "Not checked yet"))}
       {line("Last import", report.lastCatalogueAt ? `${report.lastImported} products · ${report.lastCatalogueAt}` : `${report.lastImported} products`)}
       {report.catalogueError ? <p className="text-xs text-danger">{report.catalogueError}</p> : null}

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Product, Provider } from "./catalog.ts";
+import { pinsPurchaseKey } from "./rakib.ts";
 import { placeOnProvider } from "./fulfill.server.ts";
 
 const product = {
@@ -191,8 +192,9 @@ test("a RakibSocials buy with an order id but no keys is held and not ordered ag
       assert.equal(placed.uncertain, true);
       assert.equal(placed.hold, "rakib");
       assert.equal(placed.providerRef, "90");
-      assert.match(placed.error, /reconciliation/i);
+      assert.equal(pinsPurchaseKey(placed.error), false);
       assert.match(placed.error, /not charged/i);
+      assert.match(placed.error, /new purchase/i);
     }
   } finally {
     globalThis.fetch = original;
@@ -220,7 +222,8 @@ test("a RakibSocials timeout or rejected credential is not a second purchase", a
     if (!placed.ok) {
       assert.equal(placed.uncertain, true);
       assert.equal(placed.providerRef || "", "");
-      assert.match(placed.error, /reconciliation/i);
+      assert.equal(pinsPurchaseKey(placed.error), false);
+      assert.match(placed.error, /not charged/i);
       assert.equal(placed.error.includes("rakib-secret"), false);
     }
   } finally {
@@ -319,3 +322,51 @@ test("an AccsZone timeout is uncertain and a response without delivery is not su
     globalThis.fetch = original;
   }
 });
+
+test("a rejected Rakib purchase does not stop the next purchase", async () => {
+  const calls: string[] = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    calls.push(String(init?.body || ""));
+    if (calls.length === 1) return new Response(JSON.stringify({ error: "out of stock", detail: "none left" }), { status: 422 });
+    return new Response(JSON.stringify({
+      order_id: 77214,
+      product: "PIA VPN 7 DAYS",
+      quantity: 1,
+      charge: "1500.00",
+      keys: ["Email : ada@mail.com", "Password : secret"],
+    }), { status: 201 });
+  }) as typeof fetch;
+  try {
+    const refused = await placeOnProvider({
+      product: { ...product, category: "vpn", externalId: "128", name: "PIA VPN 7 DAYS" },
+      provider: { ...provider, name: "RakibSocials", baseUrl: "https://rakibsocials.com/api/v1", currency: "NGN" },
+      apiKey: "rakib-secret",
+      phone: "",
+      amount: 1,
+    });
+    assert.equal(refused.ok, false);
+    if (!refused.ok) {
+      assert.equal(refused.uncertain, false);
+      assert.equal(pinsPurchaseKey(refused.error), false);
+    }
+    const bought = await placeOnProvider({
+      product: { ...product, category: "vpn", externalId: "128", name: "PIA VPN 7 DAYS" },
+      provider: { ...provider, name: "RakibSocials", baseUrl: "https://rakibsocials.com/api/v1", currency: "NGN" },
+      apiKey: "rakib-secret",
+      phone: "",
+      amount: 1,
+    });
+    assert.equal(bought.ok, true);
+    if (bought.ok) {
+      assert.equal(bought.providerRef, "77214");
+      assert.match(String(bought.delivery), /Email : ada@mail.com/);
+    }
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0], JSON.stringify({ product: 128, quantity: 1 }));
+    assert.equal(calls[1], calls[0]);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+

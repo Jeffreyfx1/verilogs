@@ -275,8 +275,16 @@ export function rakibBuyBody(productId: string, quantity: number) {
   return { product: id, quantity: units };
 }
 
-const RAKIB_REFUSED = "The supplier did not complete the order. The wallet was not charged.";
-const RAKIB_UNCONFIRMED = "The supplier did not confirm the order. The wallet was not charged. It is held for reconciliation and was not refunded, because nothing was taken.";
+export const RAKIB_REFUSED = "The supplier did not complete the order. The wallet was not charged.";
+/** Unconfirmed result. Must not contain the words that pin the browser's purchase key. */
+export const RAKIB_UNCONFIRMED = "The supplier did not confirm the order. The wallet was not charged. This attempt was not sent again. You can start a new purchase.";
+export const RAKIB_PENDING = "The supplier returned an order without the account details. The wallet was not charged. This attempt was not sent again. You can start a new purchase.";
+export const RAKIB_RETRY = "This attempt was not confirmed and was not sent again. The wallet was not charged. Start a new purchase.";
+
+/** Same phrase the shop uses to keep one in-flight checkout on the same key. Rakib uncertain results must not match it. */
+export function pinsPurchaseKey(error: string) {
+  return /already processing|reconciliation|reconciled/i.test(error);
+}
 
 function buyBox(payload: unknown) {
   const record = recordOf(payload);
@@ -314,20 +322,12 @@ export type RakibBuy =
 
 export type RakibAttempt = { status: string; createdAt: string; providerOrderId?: string };
 
-const RAKIB_HOLD_MS = 90_000;
-
-/** Another open attempt for this customer and product. A recent start is still in flight. An older start, or a held row, must not be purchased again. */
-export function rakibAttemptDecision(attempts: RakibAttempt[], now = Date.now()): "send" | "busy" | "hold" {
-  let busy = false;
-  for (const attempt of attempts) {
-    if (attempt.status === "needs_review" || attempt.status === "needs_reconcile") return "hold";
-    if (attempt.status !== "started") continue;
-    const at = Date.parse(attempt.createdAt);
-    const age = Number.isFinite(at) ? now - at : RAKIB_HOLD_MS;
-    if (age >= 0 && age < RAKIB_HOLD_MS) busy = true;
-    else return "hold";
-  }
-  return busy ? "busy" : "send";
+/**
+ * Other attempts never block a new idempotency key.
+ * An in-flight lock applies only to the same key, and that check lives on that row.
+ */
+export function rakibAttemptDecision(_otherAttempts: RakibAttempt[], _now = Date.now()): "send" {
+  return "send";
 }
 
 function providerRefused(payload: unknown) {
