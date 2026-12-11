@@ -191,6 +191,9 @@ test("a missed webhook is recovered once, and a blank payment time still credits
   };
   const recovered = await recoverUncreditedDeposits(open);
   assert.equal(recovered.credited, 1);
+  const traced = (await listDeposits()).find((item) => item.reference === "vl_hold_2000");
+  assert.equal(Boolean(traced?.lastVerifyAt), true);
+  assert.equal(Boolean(traced?.lastRecoverAt), true);
   const replay = await recoverUncreditedDeposits(open);
   assert.equal(replay.credited, 0);
   const again = await settlePaystackDeposit({
@@ -215,4 +218,21 @@ test("a missed webhook is recovered once, and a blank payment time still credits
   assert.equal(pending.status, "awaiting");
   assert.equal(pending.applied, false);
   assert.equal(Number((await sql.query<{ balance: number }>("select balance from shop_balances where user_id = 'usr_hold'"))[0]?.balance), 4000);
+});
+
+test("a Paystack verify that cannot be reached is recorded and is not credited", async () => {
+  await seedUsers([{ id: "usr_retry", email: "retry@example.com", role: "customer", createdAt: "2026-11-01T00:00:00.000Z" }]);
+  await recordDepositIntent({ reference: "vl_retry_net", userId: "usr_retry", credit: 2000, charge: 2000, productId: "" });
+  const missed = await recoverUncreditedDeposits(async () => ({ ok: false as const, state: "unavailable", message: "Paystack could not be reached." }));
+  assert.equal(missed.credited, 0);
+  const sql = await getSql();
+  const row = await sql.query<{ status: string; detail: string; last_verify_at: string | null; last_recover_at: string | null }>(
+    "select status, detail, last_verify_at::text, last_recover_at::text from shop_deposits where reference = 'vl_retry_net'",
+  );
+  assert.equal(row[0]?.status, "awaiting");
+  assert.match(row[0]?.detail || "", /could not be reached/i);
+  assert.equal(Boolean(row[0]?.last_verify_at), true);
+  assert.equal(Boolean(row[0]?.last_recover_at), true);
+  const balance = await sql.query<{ balance: number }>("select balance from shop_balances where user_id = 'usr_retry'");
+  assert.equal(balance.length, 0);
 });

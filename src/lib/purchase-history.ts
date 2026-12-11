@@ -1,5 +1,7 @@
 /** Customer purchase history. Reads existing orders. It does not create or change them. */
 
+import { deliveryFormatHint } from "@/lib/account-delivery";
+
 export const BILL_CATEGORIES = new Set(["cable", "electricity", "exam", "giftcard", "betting"]);
 export const AIRTIME_CLOSED = "Airtime is coming soon. Nothing was sent.";
 export const SMM_CLOSED = "SMM is coming soon. Nothing was sent.";
@@ -106,13 +108,25 @@ export function purchaseAccess(order: { userId?: string } | null | undefined, vi
 }
 
 export function orderQuantity(detail: string) {
+  const text = String(detail || "").trim();
+  if (!text) return 1;
+  const first = text.startsWith("{") ? text.split("\n")[0] : text;
   try {
-    const parsed = JSON.parse(detail) as { quantity?: number };
+    const parsed = JSON.parse(first) as { quantity?: number };
     const qty = Math.round(Number(parsed?.quantity) || 0);
     return qty > 0 ? qty : 1;
   } catch {
     return 1;
   }
+}
+
+/** Format lines from the listing, plus quantity when more than one account was bought. Admin notes stay out. */
+export function logsPurchaseDetail(description: string, quantity: number) {
+  const format = deliveryFormatHint(description);
+  const units = Math.round(Number(quantity) || 0);
+  const qty = units > 1 ? JSON.stringify({ quantity: units }) : "";
+  const hint = format.startsWith("{") ? "" : format;
+  return [qty, hint].filter(Boolean).join("\n");
 }
 
 export function historyFilterFromHash(hash: string): HistoryFilter {

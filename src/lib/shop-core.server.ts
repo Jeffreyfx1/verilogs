@@ -5,7 +5,7 @@ import { customerPrice, profitsFromSettings, sellQuote, summarizeProfit } from "
 import { fiveSimBuyUrl, rentCharge, rentPurchaseDecision, requestRentBuy } from "@/lib/rent";
 import { extractCatalog, fiveSimCategoryUrl, fiveSimImportPlan, fiveSimReconcileMessage, readFiveSimCatalogue, shapeImport, attachVtuIds, vtuCatalogueUrl, discoverServiceNames, mergeServiceNames, type ImportKind, type ParsedItem } from "@/lib/categorize";
 import { applyCategoryLogo } from "@/lib/logo-discover";
-import { AIRTIME_CLOSED, BILL_CLOSED, SMM_CLOSED, airtimeSalesOpen, isRetiredBill, smmSalesOpen } from "@/lib/purchase-history";
+import { AIRTIME_CLOSED, BILL_CLOSED, SMM_CLOSED, airtimeSalesOpen, isRetiredBill, logsPurchaseDetail, smmSalesOpen } from "@/lib/purchase-history";
 import { airtimeCharge, airtimeImportBlock, airtimeOffers, prepareAirtimePurchase, sendAirtimePurchase, withoutAirtimeProducts, type AirtimeRouteRecord } from "@/lib/airtime";
 import { deleteAirtimeNetworkRow, deleteAirtimeRouteRow, listAirtimeRecords, saveAirtimeNetworkRow, saveAirtimeRouteRow } from "@/lib/airtime-rows.server";
 import { destinationOf, normalizeGetaTextPayload, sourceKindOf } from "@/lib/import-source";
@@ -20,6 +20,7 @@ import { mergeServicePrices } from "@/lib/service-search";
 import { isPureGreeting, mentionedCountry, mentionedService } from "@/lib/vera-mind";
 import { applyLiveToOrder, getatextCancelResult, mapGetaTextRental, orderIsOpen } from "@/lib/number-live";
 import { placeOnProvider } from "@/lib/fulfill.server";
+import { rakibAttemptDecision } from "@/lib/rakib";
 import {
   clearProducts,
   countExistingProducts,
@@ -671,6 +672,15 @@ export async function settleOpenRakib(doc: Data): Promise<{ doc: Data; changed: 
   return { doc, changed: false };
 }
 
+function reviewDetail(placed: { error: string; httpStatus?: number; hold?: string; trace?: string; heldDelivery?: string }) {
+  const http = placed.httpStatus ? ` HTTP ${placed.httpStatus}` : "";
+  const marker = placed.hold === "rakib" ? "rakib-pending " : "";
+  const trace = placed.trace ? ` · ${placed.trace}` : "";
+  const head = `${marker}${placed.error}${http}${trace}`.trim().slice(0, 300);
+  if (!placed.heldDelivery) return head;
+  return `${head}\nheld-fulfilment\n${placed.heldDelivery}`.slice(0, 4500);
+}
+
 async function completePurchase(doc: Data, userId: string | null, productId: string, extra: { phone?: string; amount?: number; detail?: string; idempotencyKey?: string }) {
   const found = productId ? await readProduct(productId) : null;
   const quoted = found ? quoteProduct(found, doc) : null;
@@ -680,9 +690,10 @@ async function completePurchase(doc: Data, userId: string | null, productId: str
   if (!smmSalesOpen() && quoted.category === "smm") return { error: SMM_CLOSED, data: doc };
   if (isRetiredBill(quoted.category)) return { error: BILL_CLOSED, data: doc };
   const logsLike = quoted.category === "logs" || quoted.category === "vpn";
+  let rakib = false;
+  let supplierId = "";
   if (logsLike) {
-    const supplierId = String(quoted.externalId || "").trim();
-    let rakib = false;
+    supplierId = String(quoted.externalId || "").trim();
     try {
       const host = new URL(provider.baseUrl).hostname.toLowerCase();
       rakib = host === "rakibsocials.com" || host === "www.rakibsocials.com";
@@ -763,6 +774,28 @@ async function completePurchase(doc: Data, userId: string | null, productId: str
     return { error: "This product is not connected to a provider with saved credentials, so the order was not sent and the wallet was not charged.", data: doc };
   }
   if (quoted.category === "vpn" && !apiKey) return { error: "VPN is coming soon.", data: doc };
+  if (rakib) {
+    const sql = await getSql();
+    const rows = await sql.query<{ status: string; created_at: string; provider_order_id: string }>(
+      `select status, created_at::text as created_at, provider_order_id
+       from shop_idempotency
+       where user_id = $1 and product_id = $2 and key <> $3
+         and status in ('needs_review', 'needs_reconcile', 'started')
+       order by created_at desc
+       limit 10`,
+      [user.id, quoted.id, key],
+    );
+    const decision = rakibAttemptDecision(rows.map((row) => ({ status: row.status, createdAt: row.created_at, providerOrderId: row.provider_order_id || "" })));
+    if (decision !== "send") {
+      if (key && decision === "hold") await markPurchaseKey(key, "needs_review", { detail: "rakib-pending Already in reconciliation. Not purchased again." });
+      if (key && decision === "busy") await markPurchaseKey(key, "failed", { detail: "Already processing. Not purchased again." });
+      return {
+        error: decision === "hold" ? "This purchase is already in reconciliation. The wallet was not charged again." : "This purchase is already processing.",
+        data: doc,
+      };
+    }
+    if (key) await sql.query("update shop_idempotency set detail = $2 where key = $1 and status = 'started'", [key, `rakib product ${supplierId} quantity ${quantity}`.slice(0, 180)]);
+  }
   let reserved = false;
   if (logsLike) {
     const { reserveLogStock } = await import("@/lib/product-rows.server");
@@ -776,18 +809,18 @@ async function completePurchase(doc: Data, userId: string | null, productId: str
   const placed = await placeOnProvider({ product: quoted, provider, apiKey, phone: extra.phone || "", amount: providerAmount, detail: extra.detail || "", clientReference: key });
   if (!placed.ok) {
     if (placed.uncertain) {
-      if (key) {
-        const http = placed.httpStatus ? ` HTTP ${placed.httpStatus}` : "";
-        const marker = placed.hold === "rakib" ? "rakib-pending " : "";
-        await markPurchaseKey(key, "needs_review", { providerOrderId: placed.providerRef || "", amount: charge, detail: `${marker}${placed.error}${http}`.trim() });
-      }
+      if (key) await markPurchaseKey(key, "needs_review", { providerOrderId: placed.providerRef || "", amount: charge, detail: reviewDetail(placed) });
       return { error: placed.error, data: doc };
     }
     if (reserved) {
       const { releaseLogStock } = await import("@/lib/product-rows.server");
       await releaseLogStock(quoted.id, quantity);
     }
-    if (key) await markPurchaseKey(key, "failed");
+    if (key) {
+      const http = placed.httpStatus ? ` HTTP ${placed.httpStatus}` : "";
+      const trace = placed.trace ? ` · ${placed.trace}` : "";
+      await markPurchaseKey(key, "failed", { detail: `${placed.error}${http}${trace}`.trim().slice(0, 500) });
+    }
     return { error: placed.error, data: doc };
   }
   if (logsLike && !String(placed.delivery || "").trim()) {
@@ -824,7 +857,7 @@ async function completePurchase(doc: Data, userId: string | null, productId: str
     phone: placed.phone || extra.phone,
     amount: quoted.variable ? face : charge,
     charge,
-    detail: extra.detail,
+    detail: logsLike ? logsPurchaseDetail(quoted.description || "", quantity) : extra.detail,
     cost,
     gain: charge - cost,
     code: numberLike || quoted.category === "smm" ? "" : logsLike ? delivery : delivery || placed.ref,
@@ -1704,16 +1737,15 @@ async function applyVerifiedPaystack(verified: import("@/lib/paystack-deposit.se
 
 export async function creditPaystack(reference: string, expectedUserId?: string | null, options?: { force?: boolean; acceptManual?: boolean }) {
   const { verifyPaystack } = await import("@/lib/paystack-deposit.server");
-  let expect = expectedUserId;
+  let expect: string | null | undefined = expectedUserId;
   if (expectedUserId === "session") {
     const session = await readSession();
-    expect = session.userId;
-    if (!expect) return { error: "Sign in first." };
+    expect = session.userId || null;
   }
   const checked = await verifyPaystack(reference);
   if (!checked.ok) return { error: checked.message };
   const applied = await applyVerifiedPaystack(checked.verified, { sessionUserId: expect, force: options?.force, acceptManual: options?.acceptManual });
-  return { error: applied.error, bought: applied.bought, orderId: applied.orderId, state: applied.state };
+  return { error: applied.error, bought: applied.bought, orderId: applied.orderId, state: expect ? applied.state : null, credited: applied.settled.status === "credited" };
 }
 
 export async function adminReconcileDeposit(reference: string, mode: "check" | "credit" | "manual", reason = "") {

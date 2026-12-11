@@ -310,20 +310,50 @@ function quantityOf(box: Record<string, unknown> | null) {
 
 export type RakibBuy =
   | { ok: true; orderId: string; delivery: string; providerCharge: number; quantity: number }
-  | { ok: false; uncertain: boolean; error: string; orderId: string };
+  | { ok: false; uncertain: boolean; error: string; orderId: string; delivery: string };
 
-/** POST /buy. Success is an order id plus the keys in that same response. */
+export type RakibAttempt = { status: string; createdAt: string; providerOrderId?: string };
+
+const RAKIB_HOLD_MS = 90_000;
+
+/** Another open attempt for this customer and product. A recent start is still in flight. An older start, or a held row, must not be purchased again. */
+export function rakibAttemptDecision(attempts: RakibAttempt[], now = Date.now()): "send" | "busy" | "hold" {
+  let busy = false;
+  for (const attempt of attempts) {
+    if (attempt.status === "needs_review" || attempt.status === "needs_reconcile") return "hold";
+    if (attempt.status !== "started") continue;
+    const at = Date.parse(attempt.createdAt);
+    const age = Number.isFinite(at) ? now - at : RAKIB_HOLD_MS;
+    if (age >= 0 && age < RAKIB_HOLD_MS) busy = true;
+    else return "hold";
+  }
+  return busy ? "busy" : "send";
+}
+
+function providerRefused(payload: unknown) {
+  const record = recordOf(payload);
+  const nested = record ? recordOf(record.data) : null;
+  for (const box of [record, nested]) {
+    if (!box) continue;
+    if (textOf(box.error) || textOf(box.detail)) return true;
+  }
+  return false;
+}
+
+/** POST /buy. Success is an order id plus the keys in that same response. A key payload without an order id is kept and not bought again. */
 export function interpretRakibBuy(status: number, payload: unknown): RakibBuy {
-  if (status === 0 || status === 408 || status === 504 || status >= 500) return { ok: false, uncertain: true, error: RAKIB_UNCONFIRMED, orderId: "" };
+  if (status === 0 || status === 408 || status === 504 || status >= 500) return { ok: false, uncertain: true, error: RAKIB_UNCONFIRMED, orderId: "", delivery: "" };
   const box = buyBox(payload);
   const orderId = orderIdOf(box);
   const delivery = readRakibDelivery(payload);
   if ((status === 200 || status === 201) && orderId && delivery) {
     return { ok: true, orderId, delivery, providerCharge: providerChargeOf(box), quantity: quantityOf(box) };
   }
-  if (status === 200 || status === 201) return { ok: false, uncertain: true, error: RAKIB_UNCONFIRMED, orderId };
-  if (status === 401 || status === 403) return { ok: false, uncertain: false, error: "This product cannot be bought right now. The wallet was not charged.", orderId: "" };
-  return { ok: false, uncertain: false, error: RAKIB_REFUSED, orderId: "" };
+  if ((status === 200 || status === 201) && (orderId || delivery)) return { ok: false, uncertain: true, error: RAKIB_UNCONFIRMED, orderId, delivery };
+  if ((status === 200 || status === 201) && providerRefused(payload)) return { ok: false, uncertain: false, error: RAKIB_REFUSED, orderId: "", delivery: "" };
+  if (status === 200 || status === 201) return { ok: false, uncertain: true, error: RAKIB_UNCONFIRMED, orderId: "", delivery: "" };
+  if (status === 401 || status === 403) return { ok: false, uncertain: false, error: "This product cannot be bought right now. The wallet was not charged.", orderId: "", delivery: "" };
+  return { ok: false, uncertain: false, error: RAKIB_REFUSED, orderId: "", delivery: "" };
 }
 
 function customerDeliveryLine(part: string) {
@@ -333,24 +363,73 @@ function customerDeliveryLine(part: string) {
   return `Activation details : ${line}`.slice(0, 500);
 }
 
-/** Keys from POST /buy. Charge, product name and order id are not customer delivery. */
+const DELIVERY_SKIP = new Set(["charge", "order_id", "orderId", "product", "quantity", "currency", "status", "error", "detail", "message"]);
+
+function appendDelivery(lines: string[], item: unknown, depth = 0) {
+  if (depth > 5 || lines.length > 40) return;
+  if (Array.isArray(item)) {
+    for (const child of item) appendDelivery(lines, child, depth + 1);
+    return;
+  }
+  if (typeof item === "string" || typeof item === "number") {
+    for (const part of String(item).split(/\r?\n/)) {
+      const line = customerDeliveryLine(part);
+      if (line) lines.push(line);
+    }
+    return;
+  }
+  const record = recordOf(item);
+  if (!record) return;
+  if (record.keys != null && record.keys !== "") {
+    appendDelivery(lines, record.keys, depth + 1);
+    return;
+  }
+  const nested: unknown[] = [];
+  for (const [key, value] of Object.entries(record)) {
+    if (DELIVERY_SKIP.has(key)) continue;
+    if (typeof value === "string" || typeof value === "number") {
+      const text = String(value).trim();
+      if (!text) continue;
+      const rawLabel = key.replace(/[_-]+/g, " ").trim();
+      const named = rawLabel.length <= 40 && /[a-z]/i.test(rawLabel) ? rawLabel.replace(/\b\w/g, (char) => char.toUpperCase()) : "";
+      const generic = !named || /^(key|keys|content|value|text|data)$/i.test(named);
+      const line = generic ? customerDeliveryLine(text) : customerDeliveryLine(`${named} : ${text}`);
+      if (line) lines.push(line);
+    } else if (value && typeof value === "object") nested.push(value);
+  }
+  for (const child of nested) appendDelivery(lines, child, depth + 1);
+}
+
+/** Keys from POST /buy. Strings, numbers, and objects use only fields the provider returned. Charge, product name and order id are not customer delivery. */
 export function readRakibDelivery(payload: unknown) {
   const record = recordOf(payload);
   const nested = record ? recordOf(record.data) : null;
   const lines: string[] = [];
   for (const box of [record, nested]) {
-    if (!box || !Array.isArray(box.keys)) continue;
-    for (const item of box.keys) {
-      const content = textOf(item);
-      if (!content) continue;
-      for (const part of content.split(/\r?\n/)) {
-        const line = customerDeliveryLine(part);
-        if (line) lines.push(line);
-      }
-    }
+    if (!box || box.keys == null || box.keys === "") continue;
+    appendDelivery(lines, box.keys);
     if (lines.length) break;
   }
   return lines.join("\n").slice(0, 4000);
+}
+
+function safeTrace(value: string) {
+  const text = value.replace(/\s+/g, " ").trim().slice(0, 80);
+  if (!text || /password|api[_-]?key|token|bearer|secret|authorization/i.test(text)) return "";
+  return text;
+}
+
+/** Admin-only shape of a buy response. Field names and the provider's short error code, never key material. */
+export function summarizeRakibFailure(status: number, payload: unknown) {
+  const record = recordOf(payload);
+  const names = record ? Object.keys(record).filter((key) => /^[A-Za-z0-9_]{1,40}$/.test(key)).slice(0, 12) : [];
+  const error = safeTrace(record ? textOf(record.error) : "");
+  const detail = safeTrace(record ? textOf(record.detail) : "");
+  const parts = [`fields ${names.join(",") || "none"}`];
+  if (error) parts.push(`code ${error}`);
+  if (detail && detail !== error) parts.push(detail);
+  void status;
+  return parts.join(" · ").slice(0, 180);
 }
 
 export function readRakibBalance(payload: unknown): { amount: number; currency: string } | null {

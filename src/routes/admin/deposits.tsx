@@ -30,6 +30,8 @@ type Row = {
   ledgerTotal: number;
   ledgerAgrees: boolean;
   lastAudit: string;
+  lastVerifyAt?: string;
+  lastRecoverAt?: string;
 };
 
 function purchaseLabel(status: string, orderId: string) {
@@ -220,12 +222,15 @@ function DepositsPage() {
                 <div>Wallet credit: <span className="font-bold text-ink">{DEPOSIT_LABEL[row.status] || row.status}</span></div>
                 <div>Purchase: <span className="font-bold text-ink">{purchaseLabel(row.purchaseStatus, row.orderId)}</span></div>
                 <div>Reconciliation: <span className="font-bold text-ink">{reconciliation}</span></div>
+                <div>Last verification: <span className="font-bold text-ink">{row.lastVerifyAt ? when(row.lastVerifyAt) : "None yet"}</span></div>
+                <div>Last recovery: <span className="font-bold text-ink">{row.lastRecoverAt ? when(row.lastRecoverAt) : "None yet"}</span></div>
                 <div>Last webhook: <span className="font-bold text-ink">{row.webhookAt ? `${row.webhookStatus || "received"} · ${when(row.webhookAt)}` : "None recorded"}</span></div>
                 <div>Ledger: <span className={`font-bold ${row.ledgerAgrees ? "text-ink" : "text-danger"}`}>{row.ledgerAgrees ? "Agrees" : `${naira(row.balance)} wallet, ${naira(row.ledgerTotal)} ledger`}</span></div>
               </dl>
               {row.detail ? <p className="mt-2 text-sm text-muted">{row.detail}</p> : null}
               <p className="mt-1 text-xs text-muted">{row.paidAt ? `Paid ${when(row.paidAt)}` : `Updated ${when(row.updatedAt)}`}{row.charge ? ` · charged ${naira(row.charge)}` : ""}{row.manualRef ? " · manual credit kept" : ""}</p>
               {row.lastAudit ? <p className="mt-1 text-xs text-muted">Last correction: {row.lastAudit}</p> : null}
+              {open ? <p className="mt-1 text-xs text-muted">Automatic recovery keeps checking this reference. A verified payment is credited once.</p> : null}
               {open ? (
                 <div className="mt-3 flex flex-wrap gap-2">
                   <Button tone="soft" disabled={!!busy} onClick={() => run(row.reference, "check")}>Verify again</Button>

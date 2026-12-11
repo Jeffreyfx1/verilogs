@@ -102,11 +102,15 @@ test("purchase view shows only stored provider data", () => {
   assert.deepEqual(passwordLooksLikeFacebook.delivery, []);
 
   const unlabelled = purchaseView({ id: "raw", category: "logs", title: "Gmail", amount: 900, status: "completed", delivery: "ada:secret:extra", detail: "Account format: Username : Password" });
-  assert.equal(unlabelled.accounts.length, 0);
-  assert.match(unlabelled.note, /could not be labelled/);
-  assert.equal(JSON.stringify(unlabelled).includes("ada:secret:extra"), false);
+  assert.equal(unlabelled.accounts[0]?.fields[0]?.label, "Account details");
+  assert.equal(unlabelled.accounts[0]?.fields[0]?.value, "ada:secret:extra");
+  assert.equal(unlabelled.delivery.length, 0);
   const unlabelledAdmin = purchaseView({ id: "raw", category: "logs", title: "Gmail", amount: 900, status: "completed", delivery: "ada:secret:extra", detail: "Account format: Username : Password" }, [], { admin: true });
   assert.deepEqual(unlabelledAdmin.delivery, ["ada:secret:extra"]);
+  const technical = purchaseView({ id: "html", category: "logs", title: "Gmail", amount: 900, status: "completed", delivery: "<html>secret</html>" });
+  assert.equal(technical.accounts.length, 0);
+  assert.match(technical.note, /could not be labelled/);
+  assert.equal(JSON.stringify(technical).includes("<html>"), false);
 
   const pending = purchaseView({ id: "empty-text", category: "logs", title: "Gmail", amount: 900, status: "waiting", delivery: "" });
   assert.equal(pending.accounts.length, 0);
@@ -121,7 +125,7 @@ test("purchase view shows only stored provider data", () => {
   const newer = purchaseView({ id: "new", userId: "bola", category: "logs", title: "Newer", amount: 100, status: "completed", delivery: "newer-secret" });
   assert.equal(JSON.stringify(older).includes("newer-secret"), false);
   assert.equal(JSON.stringify(newer).includes("older-secret"), false);
-  assert.equal(JSON.stringify(older).includes("older-secret"), false);
+  assert.equal(JSON.stringify(older).includes("older-secret"), true);
 
   const fromCode = purchaseView({ id: "e", category: "data", title: "1GB", amount: 300, status: "completed", code: "VTU-REF-1" });
   assert.deepEqual(fromCode.delivery, ["VTU-REF-1"]);

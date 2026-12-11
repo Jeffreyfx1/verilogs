@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { interpretRakibBuy, rakibBuyBody, rakibImage, rakibKind, readRakibCategories, readRakibDelivery, readRakibProducts, supplierCanAfford } from "./rakib.ts";
+import { interpretRakibBuy, rakibAttemptDecision, rakibBuyBody, rakibImage, rakibKind, readRakibCategories, readRakibDelivery, readRakibProducts, summarizeRakibFailure, supplierCanAfford } from "./rakib.ts";
 
 // These fixtures are mocked. They are not a live RakibSocials response, and no purchase was sent.
 
@@ -140,6 +140,65 @@ test("a refused or unclear buy response is not a successful delivery", () => {
   assert.equal(wrapped.orderId, "15");
   assert.equal(wrapped.delivery, "Activation details : license-key");
   assert.equal(wrapped.providerCharge, 1400);
+  const objects = interpretRakibBuy(201, {
+    order_id: 77213,
+    product: "PIA VPN 7 DAYS",
+    quantity: 1,
+    charge: "1500.00",
+    keys: [{ email: "ada@mail.com", password: "secret-value" }],
+  });
+  assert.equal(objects.ok, true);
+  if (!objects.ok) return;
+  assert.equal(objects.orderId, "77213");
+  assert.equal(objects.delivery.includes("Email : ada@mail.com"), true);
+  assert.equal(objects.delivery.includes("Password : secret-value"), true);
+  assert.equal(objects.delivery.includes("1500"), false);
+  const oneString = interpretRakibBuy(201, { order_id: "88", product: "TextPlus", quantity: 1, charge: "900", keys: "license-line" });
+  assert.equal(oneString.ok, true);
+  if (!oneString.ok) return;
+  assert.equal(oneString.delivery, "Activation details : license-line");
+  const captured401 = interpretRakibBuy(401, { error: "unauthorized", detail: "Invalid API key." });
+  assert.equal(captured401.ok, false);
+  if (captured401.ok) return;
+  assert.equal(captured401.uncertain, false);
+  const summary = summarizeRakibFailure(401, { error: "unauthorized", detail: "Invalid API key.", keys: ["secret-value"] });
+  assert.equal(summary.includes("secret-value"), false);
+  assert.equal(summary.includes("unauthorized"), true);
+  assert.equal(summary.includes("fields "), true);
+  const low = interpretRakibBuy(200, { error: "insufficient balance", detail: "Low balance" });
+  assert.equal(low.ok, false);
+  if (low.ok) return;
+  assert.equal(low.uncertain, false);
+  assert.equal(low.delivery, "");
+  const nested = interpretRakibBuy(201, {
+    order_id: 44,
+    product: "PIA VPN 7 DAYS",
+    quantity: 1,
+    charge: "1500.00",
+    keys: [{ account: { email: "ada@mail.com", password: "secret-value" } }],
+  });
+  assert.equal(nested.ok, true);
+  if (!nested.ok) return;
+  assert.equal(nested.delivery.includes("Email : ada@mail.com"), true);
+  assert.equal(nested.delivery.includes("Password : secret-value"), true);
+  assert.equal(nested.delivery.includes("1500"), false);
+  const keysOnly = interpretRakibBuy(201, { product: "PIA VPN 7 DAYS", keys: ["license-line"] });
+  assert.equal(keysOnly.ok, false);
+  if (keysOnly.ok) return;
+  assert.equal(keysOnly.uncertain, true);
+  assert.equal(keysOnly.orderId, "");
+  assert.equal(keysOnly.delivery, "Activation details : license-line");
+});
+
+test("an open Rakib attempt is not purchased again", () => {
+  const now = Date.parse("2026-12-11T04:00:00.000Z");
+  assert.equal(rakibAttemptDecision([], now), "send");
+  assert.equal(rakibAttemptDecision([{ status: "failed", createdAt: "2026-12-11T03:00:00.000Z" }], now), "send");
+  assert.equal(rakibAttemptDecision([{ status: "completed", createdAt: "2026-12-11T03:00:00.000Z" }], now), "send");
+  assert.equal(rakibAttemptDecision([{ status: "started", createdAt: "2026-12-11T03:59:30.000Z" }], now), "busy");
+  assert.equal(rakibAttemptDecision([{ status: "started", createdAt: "2026-12-11T03:00:00.000Z" }], now), "hold");
+  assert.equal(rakibAttemptDecision([{ status: "needs_review", createdAt: "2026-12-11T03:59:30.000Z" }], now), "hold");
+  assert.equal(rakibAttemptDecision([{ status: "needs_reconcile", createdAt: "2026-12-11T03:00:00.000Z" }], now), "hold");
 });
 
 test("catalogue reads stay on GET and purchases are not sent there", () => {

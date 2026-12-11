@@ -115,8 +115,11 @@ export async function listLogProviders() {
 }
 
 function purchaseNote(detail: string) {
-  const http = detail.match(/HTTP (\d{3})/)?.[1] || "";
-  const text = detail
+  const marker = "\nheld-fulfilment\n";
+  const at = detail.indexOf(marker);
+  const head = at >= 0 ? detail.slice(0, at) : detail;
+  const http = head.match(/HTTP (\d{3})/)?.[1] || "";
+  const text = head
     .replace(/rakib-pending/gi, "")
     .replace(/https?:\/\/\S+/gi, "")
     .replace(/bearer\s+\S+/gi, "")
@@ -124,8 +127,9 @@ function purchaseNote(detail: string) {
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 180);
-  if (/password|api[_-]?key|token|authorization|secret/i.test(text)) return { note: "Stored for reconciliation.", http };
-  return { note: text, http };
+  const held = at >= 0;
+  if (/password|api[_-]?key|token|authorization|secret/i.test(text)) return { note: held ? "Stored for reconciliation. Fulfilment is held for an admin." : "Stored for reconciliation.", http, held };
+  return { note: held ? `${text} Fulfilment is held for an admin.`.trim() : text, http, held };
 }
 
 export async function rakibPurchaseReport() {
@@ -152,6 +156,7 @@ export async function rakibPurchaseReport() {
         at: item.created_at || "",
         http: clean.http,
         note: clean.note,
+        held: clean.held,
       };
     });
     reports.push({

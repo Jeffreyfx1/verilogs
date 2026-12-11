@@ -41,17 +41,29 @@ export function parseAccountDelivery(raw: string, hint = ""): ParsedAccount[] {
     }
   }
   const labels = formatLabels(hint);
-  return text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).map((line) => fieldsForLine(line, labels));
+  return groupAccounts(text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).map((line) => fieldsForLine(line, labels)));
 }
 
-/** Customer and history views keep labelled fields only. An unlabelled line stays in the admin diagnostic, not here. */
+/** Customer and history views keep labelled fields. A credential line that cannot be split is shown whole, not dropped and not broken into invented fields. */
 export function customerAccounts(accounts: ParsedAccount[]): ParsedAccount[] {
   return accounts.flatMap((account) => {
-    const fields = account.fields.filter((field) => field.label !== "Additional Information" && field.value);
+    const fields = account.fields.flatMap((field) => {
+      if (!field.value) return [];
+      if (field.label !== "Additional Information") return [field];
+      if (technicalDelivery(field.value)) return [];
+      return [{ label: "Account details", value: field.value }];
+    });
     const gaps = account.gaps || [];
     if (!fields.length && !gaps.length) return [];
     return [{ ...account, fields }];
   });
+}
+
+function technicalDelivery(value: string) {
+  const text = value.trim();
+  if (!text) return true;
+  if (text.startsWith("{") || text.startsWith("[") || text.startsWith("<")) return true;
+  return /<!doctype|<html|stack trace/i.test(text);
 }
 
 /** Listing lines the parser needs. Quantity JSON stays. Admin notes and the rest of the listing do not. */
@@ -59,18 +71,24 @@ export function deliveryFormatHint(detail: string) {
   const text = String(detail || "");
   const trimmed = text.trim();
   if (!trimmed) return "";
+  let quantity = "";
+  let body = text;
   if (trimmed.startsWith("{")) {
+    const newline = trimmed.indexOf("\n");
+    const first = newline === -1 ? trimmed : trimmed.slice(0, newline);
     try {
-      const parsed = JSON.parse(trimmed) as { quantity?: unknown };
+      const parsed = JSON.parse(first) as { quantity?: unknown };
       const qty = Math.round(Number(parsed?.quantity) || 0);
-      return qty > 0 ? JSON.stringify({ quantity: qty }) : "";
+      if (qty > 0) quantity = JSON.stringify({ quantity: qty });
+      if (newline === -1) return quantity;
+      body = trimmed.slice(newline + 1);
     } catch {
-      /* Not quantity JSON. */
+      body = text;
     }
   }
   const kept: string[] = [];
   let capture = false;
-  for (const raw of text.split(/\r?\n/)) {
+  for (const raw of body.split(/\r?\n/)) {
     const line = raw.trim();
     if (!line) continue;
     if (/\binternal\s+note\b|\badmin\s+note\b/i.test(line)) {
@@ -96,7 +114,8 @@ export function deliveryFormatHint(detail: string) {
     }
     if (capture) capture = false;
   }
-  return kept.join("\n");
+  const format = kept.join("\n");
+  return [quantity, format].filter(Boolean).join("\n");
 }
 
 export function hideSupplier(value: string, supplier = "") {
@@ -104,6 +123,30 @@ export function hideSupplier(value: string, supplier = "") {
   const names = [supplier, "AccsZone"].map((name) => name.trim()).filter((name) => name.length > 2);
   for (const name of names) text = text.replace(new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "ig"), "");
   return text.replace(/\s{2,}/g, " ").replace(/\s+([|·])/g, " $1").trim();
+}
+
+function groupAccounts(accounts: ParsedAccount[]) {
+  const out: ParsedAccount[] = [];
+  let bucket: AccountField[] | null = null;
+  const flush = () => {
+    if (bucket?.length) out.push({ fields: bucket });
+    bucket = null;
+  };
+  for (const account of accounts) {
+    const only = account.fields.length === 1 ? account.fields[0] : null;
+    if (account.layout || !only || only.label === "Additional Information") {
+      flush();
+      out.push(account);
+      continue;
+    }
+    if (!bucket) bucket = [only];
+    else if (bucket.some((field) => field.label.toLowerCase() === only.label.toLowerCase())) {
+      out.push({ fields: bucket });
+      bucket = [only];
+    } else bucket.push(only);
+  }
+  flush();
+  return out;
 }
 
 function formatLine(line: string) {

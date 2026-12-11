@@ -39,10 +39,12 @@ test("supplier names are removed from customer text only", () => {
   assert.equal(hideSupplier("ada:secret"), "ada:secret");
 });
 
-test("customer views drop unlabelled lines and format hints drop admin notes", () => {
+test("customer views keep an unsplit credential line and format hints drop admin notes", () => {
   const raw = parseAccountDelivery("ada:secret:extra", "Account format: Username : Password");
   assert.equal(raw[0]?.fields[0]?.label, "Additional Information");
-  assert.equal(customerAccounts(raw).length, 0);
+  assert.equal(customerAccounts(raw)[0]?.fields[0]?.label, "Account details");
+  assert.equal(customerAccounts(raw)[0]?.fields[0]?.value, "ada:secret:extra");
+  assert.equal(customerAccounts(parseAccountDelivery("<html>nope</html>", "")).length, 0);
   const labelled = parseAccountDelivery("ada:secret", "Account format: Username : Password");
   assert.equal(customerAccounts(labelled)[0]?.fields[1]?.value, "secret");
   const hint = "USA Facebook accounts\nAccount format:\nFacebook Email : Facebook Password : Email Password\nOR\nUID : Facebook Password : 2FA\nStep 1: open the site\nINTERNAL NOTE do not show\nVisit https://example.test";
@@ -50,4 +52,11 @@ test("customer views drop unlabelled lines and format hints drop admin notes", (
   assert.equal(deliveryFormatHint("ADMIN NOTE shared listing"), "");
   assert.equal(deliveryFormatHint(JSON.stringify({ quantity: 2, note: "hidden note" })), JSON.stringify({ quantity: 2 }));
   assert.equal(deliveryFormatHint(""), "");
+  const withQty = `{"quantity":2}\nAccount format:\nUsername : Password`;
+  assert.equal(deliveryFormatHint(withQty), `{"quantity":2}\nAccount format:\nUsername : Password`);
+  const many = parseAccountDelivery("Email : ada@mail.com\nPassword : secret\nEmail : bola@mail.com\nPassword : other", "");
+  assert.equal(many.length, 2);
+  assert.equal(many[0]?.fields[0]?.value, "ada@mail.com");
+  assert.equal(many[1]?.fields[1]?.value, "other");
+  assert.equal(many[0]?.fields.length, 2);
 });

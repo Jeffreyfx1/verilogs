@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { Button, Field, inputClass } from "@/components/ui";
 import { naira, when } from "@/lib/money";
 import { topupQuote } from "@/lib/catalog";
-import { beginPaystack, confirmPaystack, hostStatus, purchasePreview } from "@/lib/shop-fns";
+import { beginPaystack, confirmPaystack, hostStatus, pullShop, purchasePreview } from "@/lib/shop-fns";
 import { useStore, useUser } from "@/lib/store";
 import { trackCheckout, trackWalletDeposit } from "@/lib/tiktok-client";
 
@@ -47,8 +47,12 @@ function WalletPage() {
     }
     if (!reference) return;
     confirmPaystack({ data: { reference } })
-      .then((res) => {
+      .then(async (res) => {
         if ("state" in res && res.state) adopt(res.state);
+        else if (!("error" in res && res.error)) {
+          const fresh = await pullShop().catch(() => null);
+          if (fresh?.state) adopt(fresh.state);
+        }
         if ("bought" in res && res.bought) {
           if ("error" in res && res.error) toast.error(res.error);
           else if ("orderId" in res && res.orderId) {

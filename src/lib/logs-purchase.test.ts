@@ -260,6 +260,35 @@ test("a RakibSocials timeout or rejected credential is not a second purchase", a
   }
 });
 
+test("a RakibSocials HTTP 200 error is a refusal and is not bought again", async () => {
+  let calls = 0;
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () => {
+    calls += 1;
+    return new Response(JSON.stringify({ error: "insufficient balance", detail: "Low balance" }), { status: 200 });
+  }) as typeof fetch;
+  try {
+    const placed = await placeOnProvider({
+      product,
+      provider: { ...provider, name: "RakibSocials", baseUrl: "https://rakibsocials.com/api/v1", currency: "NGN" },
+      apiKey: "rakib-secret",
+      phone: "",
+      amount: 1,
+    });
+    assert.equal(calls, 1);
+    assert.equal(placed.ok, false);
+    if (!placed.ok) {
+      assert.equal(placed.uncertain, false);
+      assert.equal(placed.heldDelivery || "", "");
+      assert.match(placed.error, /wallet was not charged/i);
+      assert.equal(placed.error.includes("balance"), false);
+      assert.equal(placed.error.includes("rakib-secret"), false);
+    }
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
 test("an AccsZone timeout is uncertain and a response without delivery is not success", async () => {
   const original = globalThis.fetch;
   globalThis.fetch = (async () => {

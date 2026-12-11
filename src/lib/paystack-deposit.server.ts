@@ -38,6 +38,8 @@ export type DepositView = {
   productId: string;
   paidAt: string;
   updatedAt: string;
+  lastVerifyAt: string;
+  lastRecoverAt: string;
   webhookStatus: string;
   webhookAt: string;
   purchaseStatus: string;
@@ -62,6 +64,8 @@ type DepositRow = {
   detail: string;
   paid_at: string | Date | null;
   updated_at: string | Date | null;
+  last_verify_at?: string | Date | null;
+  last_recover_at?: string | Date | null;
 };
 
 function stamp(value: string | Date | null | undefined) {
@@ -116,8 +120,8 @@ async function saveDeposit(input: {
   const sql = await getSql();
   await sql.query(
     `insert into shop_deposits (
-       reference, user_id, credit, charge, product_id, status, paystack_status, paystack_amount, ledger_ref, manual_ref, detail, paid_at, updated_at
-     ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12, now())
+       reference, user_id, credit, charge, product_id, status, paystack_status, paystack_amount, ledger_ref, manual_ref, detail, paid_at, last_verify_at, updated_at
+     ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12, now(), now())
      on conflict (reference) do update set
        user_id = case when excluded.user_id <> '' then excluded.user_id else shop_deposits.user_id end,
        credit = case when excluded.credit > 0 then excluded.credit else shop_deposits.credit end,
@@ -130,6 +134,7 @@ async function saveDeposit(input: {
        manual_ref = case when excluded.manual_ref <> '' then excluded.manual_ref else shop_deposits.manual_ref end,
        detail = excluded.detail,
        paid_at = coalesce(excluded.paid_at, shop_deposits.paid_at),
+       last_verify_at = now(),
        updated_at = now()
      where shop_deposits.status <> 'credited' or excluded.status = 'credited'`,
     [
@@ -334,7 +339,15 @@ export async function settlePaystackDeposit(input: { verified: VerifiedPaystack;
     const balanceRows = await sql.query<{ balance: number }>("select balance from shop_balances where user_id = $1", [resolved.userId]);
     return { status: "credited" as DepositStatus, userId: resolved.userId, amount, applied: false, manualRef, productId, balance: Number(balanceRows[0]?.balance) || 0, error: "" };
   }
-  const moved = await creditBalance(resolved.userId, amount, `paystack:${reference}`, `Paystack · ${reference}`, "topup");
+  const moved = await creditBalance(resolved.userId, amount, `paystack:${reference}`, `Paystack · ${reference}`, "topup").catch(() => null);
+  if (!moved) {
+    await saveDeposit({
+      reference, userId: resolved.userId, credit: amount, charge: verified.charged, productId,
+      status: "pending_credit", paystackStatus: "success", paystackAmount: verified.charged,
+      ledgerRef: "", manualRef: "", detail: "Wallet credit did not finish. It will be retried. The reference was not credited twice.", paidAt: verified.paidAt,
+    });
+    return { status: "pending_credit" as DepositStatus, userId: resolved.userId, amount, applied: false, manualRef: "", productId, balance: 0, error: "Wallet credit did not finish. It will be retried." };
+  }
   if (!moved.applied && moved.ok) {
     await saveDeposit({
       reference, userId: resolved.userId, credit: amount, charge: verified.charged, productId,
@@ -419,11 +432,13 @@ export async function listRecoverableDepositReferences() {
 }
 
 export async function recoverUncreditedDeposits(verify: (reference: string) => Promise<{ ok: true; verified: VerifiedPaystack } | { ok: false; state: string; message: string }>) {
+  const sql = await getSql();
   const refs = await listRecoverableDepositReferences();
   let credited = 0;
   let held = 0;
   const heldRefs: string[] = [];
   for (const reference of refs) {
+    await sql.query("update shop_deposits set last_recover_at = now() where reference = $1", [reference]);
     let checked: { ok: true; verified: VerifiedPaystack } | { ok: false; state: string; message: string };
     try {
       checked = await verify(reference);
@@ -445,6 +460,12 @@ export async function recoverUncreditedDeposits(verify: (reference: string) => P
             productId: "",
           },
         });
+      } else {
+        const reason = (checked.message || "Paystack could not be verified.").slice(0, 240);
+        await sql.query(
+          "update shop_deposits set detail = $2, last_verify_at = now(), updated_at = now() where reference = $1 and status <> 'credited'",
+          [reference, reason],
+        );
       }
       continue;
     }
@@ -499,6 +520,8 @@ export async function listDeposits() {
       productId: row.product_id || "",
       paidAt: stamp(row.paid_at),
       updatedAt: stamp(row.updated_at),
+      lastVerifyAt: stamp(row.last_verify_at),
+      lastRecoverAt: stamp(row.last_recover_at),
       webhookStatus: hook?.status || "",
       webhookAt: stamp(hook?.created_at),
       purchaseStatus: purchase?.status || "",

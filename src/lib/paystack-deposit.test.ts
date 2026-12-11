@@ -94,6 +94,11 @@ test("an unrelated manual credit does not swallow a new Paystack reference", () 
   assert.deepEqual(different, { action: "credit" });
 });
 
+test("a missing paid_at does not block a verified credit", () => {
+  const open = decideDeposit({ reference: "vl_nopaid", amount: 4000, paidAt: "", ledger: [] });
+  assert.deepEqual(open, { action: "credit" });
+});
+
 test("a successful charge is not acknowledged until it is recorded", () => {
   assert.equal(shouldAckWebhook({ signatureOk: false, event: "charge.success", reference: "vl_1", verify: "success", recorded: true }), false);
   assert.equal(shouldAckWebhook({ signatureOk: true, event: "charge.success", reference: "vl_1", verify: "success", recorded: false }), false);

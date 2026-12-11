@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { airtimeSalesOpen, historyFilterFromHash, isRawFacebookDelivery, isRetiredBill, listPurchases, mergeStoredDelivery, orderQuantity, pagePurchases, purchaseAccess, purchaseStatusLabel, purchaseTypeLabel, smmSalesOpen, verifiedDeliveryText, type HistoryOrder } from "./purchase-history.ts";
+import { airtimeSalesOpen, historyFilterFromHash, isRawFacebookDelivery, isRetiredBill, listPurchases, logsPurchaseDetail, mergeStoredDelivery, orderQuantity, pagePurchases, purchaseAccess, purchaseStatusLabel, purchaseTypeLabel, smmSalesOpen, verifiedDeliveryText, type HistoryOrder } from "./purchase-history.ts";
 
 const rows: HistoryOrder[] = [
   { id: "log-1", userId: "ada", category: "logs", title: "Facebook followers pack", amount: 1500, status: "completed", createdAt: "2026-11-01T10:00:00.000Z", detail: "pack" },
@@ -36,6 +36,9 @@ test("filters and search cover logs, vpn, numbers and other products", () => {
   assert.equal(purchaseTypeLabel("smm"), "SMM");
   assert.equal(orderQuantity(JSON.stringify({ quantity: 1000 })), 1000);
   assert.equal(orderQuantity("plain description"), 1);
+  assert.equal(orderQuantity('{"quantity":2}\nAccount format:\nUsername : Password'), 2);
+  assert.equal(logsPurchaseDetail("Ready.\nAccount format:\nUsername : Password\nINTERNAL NOTE hide", 2), '{"quantity":2}\nAccount format:\nUsername : Password');
+  assert.equal(logsPurchaseDetail("No format here", 1), "");
   const page = pagePurchases(listPurchases(rows, { userId: "ada", filter: "all" }), 2, 1);
   assert.equal(page.rows.length, 2);
   assert.equal(page.more, true);

@@ -2,11 +2,11 @@ import { nairaCost, type Product, type Provider } from "@/lib/catalog";
 import { instakingOrderFields, instakingPost, isInstakingHost, readSmmDetail } from "@/lib/instaking";
 import { easternWallToIso } from "@/lib/number-live";
 import { SMM_CLOSED, smmSalesOpen } from "@/lib/purchase-history";
-import { interpretRakibBuy, isRakibHost, rakibBuyBody } from "@/lib/rakib";
+import { interpretRakibBuy, isRakibHost, rakibBuyBody, summarizeRakibFailure } from "@/lib/rakib";
 
 export type Placement =
   | { ok: true; phone: string; ref: string; waiting: boolean; cost: number; delivery?: string; providerRef?: string; expiresAt?: string }
-  | { ok: false; error: string; uncertain?: boolean; providerRef?: string; httpStatus?: number; hold?: "rakib" };
+  | { ok: false; error: string; uncertain?: boolean; providerRef?: string; httpStatus?: number; hold?: "rakib"; trace?: string; heldDelivery?: string };
 
 /** A dropped response is not a refusal and is not a refund. The same attempt must not be sent again. */
 export function providerCallOutcome(error: unknown) {
@@ -269,10 +269,10 @@ async function placeRakib(input: { product: Product; provider: Provider; apiKey:
       method: "POST",
       headers,
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(20000),
+      signal: AbortSignal.timeout(40000),
     });
   } catch {
-    return { ok: false, uncertain: true, error: RAKIB_UNCONFIRMED };
+    return { ok: false, uncertain: true, error: RAKIB_UNCONFIRMED, httpStatus: 0, trace: "connection ended before a response" };
   }
   let finalHost = "";
   try {
@@ -280,7 +280,7 @@ async function placeRakib(input: { product: Product; provider: Provider; apiKey:
   } catch {
     finalHost = "";
   }
-  if (finalHost && !isRakibHost(finalHost)) return { ok: false, uncertain: true, error: RAKIB_UNCONFIRMED };
+  if (finalHost && !isRakibHost(finalHost)) return { ok: false, uncertain: true, error: RAKIB_UNCONFIRMED, trace: "response host was not the supplier" };
   const { json } = await readBody(res);
   const bought = interpretRakibBuy(res.status, json);
   if (!bought.ok) {
@@ -292,6 +292,8 @@ async function placeRakib(input: { product: Product; provider: Provider; apiKey:
       httpStatus: res.status,
       hold: held ? "rakib" : undefined,
       providerRef: bought.orderId || undefined,
+      trace: summarizeRakibFailure(res.status, json),
+      heldDelivery: bought.delivery || undefined,
     };
   }
   return {

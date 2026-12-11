@@ -36,6 +36,7 @@ type RakibAttempt = {
   at: string;
   http: string;
   note: string;
+  held?: boolean;
 };
 
 type RakibReport = {
@@ -288,7 +289,7 @@ function RakibMonitor({ report }: { report?: RakibReport }) {
       {line("Last successful purchase", report.lastSuccess ? `${report.lastSuccess.at} · order ${report.lastSuccess.providerOrderId || report.lastSuccess.orderId}` : "None yet")}
       {line("Last failed purchase", report.lastFailed ? `${report.lastFailed.at}${report.lastFailed.http ? ` · HTTP ${report.lastFailed.http}` : ""} · ${report.lastFailed.note}` : "None yet")}
       {report.attempts.filter((item) => item.status === "needs_review" || item.status === "needs_reconcile").map((item) => (
-        <p key={item.at + item.providerOrderId} className="text-xs text-muted">Reconciliation {item.status}{item.providerOrderId ? ` · provider order ${item.providerOrderId}` : ""}{item.http ? ` · HTTP ${item.http}` : ""} · {item.note}</p>
+        <p key={item.at + item.providerOrderId} className="text-xs text-muted">Reconciliation {item.status}{item.providerOrderId ? ` · provider order ${item.providerOrderId}` : ""}{item.http ? ` · HTTP ${item.http}` : ""} · {item.note}{item.held ? " Automatic recovery will not buy this again." : ""}</p>
       ))}
     </div>
   );
