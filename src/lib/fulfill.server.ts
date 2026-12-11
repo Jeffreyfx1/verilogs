@@ -2,7 +2,7 @@ import { nairaCost, type Product, type Provider } from "@/lib/catalog";
 import { instakingOrderFields, instakingPost, isInstakingHost, readSmmDetail } from "@/lib/instaking";
 import { easternWallToIso } from "@/lib/number-live";
 import { SMM_CLOSED, smmSalesOpen } from "@/lib/purchase-history";
-import { interpretRakibBuy, isRakibHost, RAKIB_PENDING, RAKIB_UNCONFIRMED, rakibBuyBody, summarizeRakibFailure } from "@/lib/rakib";
+import { interpretRakibBuy, isRakibHost, RAKIB_PENDING, RAKIB_UNCONFIRMED, rakibBuyBody, rakibFailureTrace } from "@/lib/rakib";
 
 export type Placement =
   | { ok: true; phone: string; ref: string; waiting: boolean; cost: number; delivery?: string; providerRef?: string; expiresAt?: string }
@@ -260,6 +260,15 @@ async function placeRakib(input: { product: Product; provider: Provider; apiKey:
   }
   if (!isRakibHost(buyUrl.hostname)) return { ok: false, error: "This product cannot be bought right now. The wallet was not charged." };
   const headers = { Authorization: `Bearer ${input.apiKey}`, Accept: "application/json", "Content-Type": "application/json" };
+  const started = Date.now();
+  const traceOf = (status: number, payload: unknown, json: boolean) => rakibFailureTrace({
+    status,
+    payload,
+    productId: body.product,
+    quantity: body.quantity,
+    ms: Date.now() - started,
+    json,
+  });
   let res: Response;
   try {
     res = await fetch(buyUrl, {
@@ -269,7 +278,7 @@ async function placeRakib(input: { product: Product; provider: Provider; apiKey:
       signal: AbortSignal.timeout(40000),
     });
   } catch {
-    return { ok: false, uncertain: true, error: RAKIB_UNCONFIRMED, httpStatus: 0, trace: "connection ended before a response" };
+    return { ok: false, uncertain: true, error: RAKIB_UNCONFIRMED, httpStatus: 0, trace: traceOf(0, null, false) };
   }
   let finalHost = "";
   try {
@@ -278,7 +287,8 @@ async function placeRakib(input: { product: Product; provider: Provider; apiKey:
     finalHost = "";
   }
   if (finalHost && !isRakibHost(finalHost)) return { ok: false, uncertain: true, error: RAKIB_UNCONFIRMED, trace: "response host was not the supplier" };
-  const { json } = await readBody(res);
+  const { text, json } = await readBody(res);
+  const parsed = text.trim().startsWith("{") || text.trim().startsWith("[");
   const bought = interpretRakibBuy(res.status, json);
   if (!bought.ok) {
     const held = Boolean(bought.orderId);
@@ -289,7 +299,7 @@ async function placeRakib(input: { product: Product; provider: Provider; apiKey:
       httpStatus: res.status,
       hold: held ? "rakib" : undefined,
       providerRef: bought.orderId || undefined,
-      trace: summarizeRakibFailure(res.status, json),
+      trace: traceOf(res.status, json, parsed),
       heldDelivery: bought.delivery || undefined,
     };
   }

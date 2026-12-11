@@ -816,7 +816,8 @@ async function completePurchase(doc: Data, userId: string | null, productId: str
     if (key) {
       const http = placed.httpStatus ? ` HTTP ${placed.httpStatus}` : "";
       const trace = placed.trace ? ` · ${placed.trace}` : "";
-      await markPurchaseKey(key, "failed", { detail: `${placed.error}${http}${trace}`.trim().slice(0, 500) });
+      const detail = placed.trace?.startsWith("POST /buy") ? `${placed.trace}${http}`.slice(0, 500) : `${placed.error}${http}${trace}`.trim().slice(0, 500);
+      await markPurchaseKey(key, "failed", { detail });
     }
     return { error: placed.error, data: doc };
   }

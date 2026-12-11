@@ -126,7 +126,7 @@ function purchaseNote(detail: string) {
     .replace(/HTTP \d{3}/g, "")
     .replace(/\s+/g, " ")
     .trim()
-    .slice(0, 180);
+    .slice(0, 320);
   const held = at >= 0;
   if (/password|api[_-]?key|token|authorization|secret/i.test(text)) return { note: held ? "Stored for reconciliation. Fulfilment is held for an admin." : "Stored for reconciliation.", http, held };
   return { note: held ? `${text} Fulfilment is held for an admin.`.trim() : text, http, held };

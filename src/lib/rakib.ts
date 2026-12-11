@@ -276,6 +276,11 @@ export function rakibBuyBody(productId: string, quantity: number) {
 }
 
 export const RAKIB_REFUSED = "The supplier did not complete the order. The wallet was not charged.";
+/** Shown when the supplier wallet cannot pay. The word balance is kept off the customer sentence. */
+export const RAKIB_UNAVAILABLE = "This product is temporarily unavailable. The wallet was not charged.";
+export const RAKIB_MISSING = "This product is no longer available. The wallet was not charged.";
+export const RAKIB_STOCK = "This product is out of stock. The wallet was not charged.";
+export const RAKIB_BUSY = "The supplier is busy right now. The wallet was not charged. You can try again.";
 /** Unconfirmed result. Must not contain the words that pin the browser's purchase key. */
 export const RAKIB_UNCONFIRMED = "The supplier did not confirm the order. The wallet was not charged. This attempt was not sent again. You can start a new purchase.";
 export const RAKIB_PENDING = "The supplier returned an order without the account details. The wallet was not charged. This attempt was not sent again. You can start a new purchase.";
@@ -340,6 +345,38 @@ function providerRefused(payload: unknown) {
   return false;
 }
 
+/** Same {error, detail} envelope as the live 401. 402, 404, 409 and 429 are the statuses this API's clients receive for balance, a missing product, stock and rate limit. */
+export function rakibRefusal(status: number, payload: unknown): "auth" | "low_balance" | "not_found" | "out_of_stock" | "busy" | "rejected" | "unconfirmed" {
+  if (status === 0 || status === 408 || status === 504 || status >= 500) return "unconfirmed";
+  if (status === 401 || status === 403) return "auth";
+  if (status === 402) return "low_balance";
+  if (status === 404) return "not_found";
+  if (status === 409) return "out_of_stock";
+  if (status === 429) return "busy";
+  const record = recordOf(payload);
+  const nested = record ? recordOf(record.data) : null;
+  const boxes = [record, nested].filter((box): box is Record<string, unknown> => Boolean(box));
+  const text = boxes.map((box) => `${textOf(box.error)} ${textOf(box.detail)}`).join(" ");
+  if ((status === 200 || status === 201) && providerRefused(payload)) {
+    if (/balance|funds|wallet/i.test(text)) return "low_balance";
+    if (/out of stock|sold out|no stock/i.test(text)) return "out_of_stock";
+    if (/not found|unknown product|invalid product/i.test(text)) return "not_found";
+    return "rejected";
+  }
+  if (status === 200 || status === 201) return "unconfirmed";
+  return "rejected";
+}
+
+function customerRefusal(kind: ReturnType<typeof rakibRefusal>) {
+  if (kind === "low_balance") return RAKIB_UNAVAILABLE;
+  if (kind === "not_found") return RAKIB_MISSING;
+  if (kind === "out_of_stock") return RAKIB_STOCK;
+  if (kind === "busy") return RAKIB_BUSY;
+  if (kind === "auth") return "This product cannot be bought right now. The wallet was not charged.";
+  if (kind === "unconfirmed") return RAKIB_UNCONFIRMED;
+  return RAKIB_REFUSED;
+}
+
 /** POST /buy. Success is an order id plus the keys in that same response. A key payload without an order id is kept and not bought again. */
 export function interpretRakibBuy(status: number, payload: unknown): RakibBuy {
   if (status === 0 || status === 408 || status === 504 || status >= 500) return { ok: false, uncertain: true, error: RAKIB_UNCONFIRMED, orderId: "", delivery: "" };
@@ -350,10 +387,9 @@ export function interpretRakibBuy(status: number, payload: unknown): RakibBuy {
     return { ok: true, orderId, delivery, providerCharge: providerChargeOf(box), quantity: quantityOf(box) };
   }
   if ((status === 200 || status === 201) && (orderId || delivery)) return { ok: false, uncertain: true, error: RAKIB_UNCONFIRMED, orderId, delivery };
-  if ((status === 200 || status === 201) && providerRefused(payload)) return { ok: false, uncertain: false, error: RAKIB_REFUSED, orderId: "", delivery: "" };
-  if (status === 200 || status === 201) return { ok: false, uncertain: true, error: RAKIB_UNCONFIRMED, orderId: "", delivery: "" };
-  if (status === 401 || status === 403) return { ok: false, uncertain: false, error: "This product cannot be bought right now. The wallet was not charged.", orderId: "", delivery: "" };
-  return { ok: false, uncertain: false, error: RAKIB_REFUSED, orderId: "", delivery: "" };
+  const kind = rakibRefusal(status, payload);
+  if (kind === "unconfirmed") return { ok: false, uncertain: true, error: RAKIB_UNCONFIRMED, orderId: "", delivery: "" };
+  return { ok: false, uncertain: false, error: customerRefusal(kind), orderId: "", delivery: "" };
 }
 
 function customerDeliveryLine(part: string) {
@@ -430,6 +466,17 @@ export function summarizeRakibFailure(status: number, payload: unknown) {
   if (detail && detail !== error) parts.push(detail);
   void status;
   return parts.join(" · ").slice(0, 180);
+}
+
+/** Sanitized admin line for one POST /buy. No credentials and no delivered keys. */
+export function rakibFailureTrace(input: { status: number; payload: unknown; productId: number; quantity: number; ms: number; json: boolean }) {
+  const reason = rakibRefusal(input.status, input.payload);
+  const summary = summarizeRakibFailure(input.status, input.payload);
+  const ms = Number.isFinite(input.ms) && input.ms >= 0 ? Math.round(input.ms) : 0;
+  return `POST /buy product ${input.productId} qty ${input.quantity} status ${input.status} ${reason} ${ms}ms ${input.json ? "json" : "not-json"} ${summary}`
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 320);
 }
 
 export function readRakibBalance(payload: unknown): { amount: number; currency: string } | null {

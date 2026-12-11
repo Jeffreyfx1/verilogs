@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { interpretRakibBuy, pinsPurchaseKey, rakibAttemptDecision, rakibBuyBody, rakibImage, rakibKind, readRakibCategories, readRakibDelivery, readRakibProducts, RAKIB_RETRY, RAKIB_UNCONFIRMED, summarizeRakibFailure, supplierCanAfford } from "./rakib.ts";
+import { interpretRakibBuy, pinsPurchaseKey, rakibAttemptDecision, rakibBuyBody, rakibFailureTrace, rakibImage, rakibKind, readRakibCategories, readRakibDelivery, readRakibProducts, RAKIB_BUSY, RAKIB_MISSING, RAKIB_RETRY, RAKIB_STOCK, RAKIB_UNAVAILABLE, RAKIB_UNCONFIRMED, summarizeRakibFailure, supplierCanAfford } from "./rakib.ts";
 
 // These fixtures are mocked. They are not a live RakibSocials response, and no purchase was sent.
 
@@ -170,6 +170,31 @@ test("a refused or unclear buy response is not a successful delivery", () => {
   if (low.ok) return;
   assert.equal(low.uncertain, false);
   assert.equal(low.delivery, "");
+  assert.equal(low.error, RAKIB_UNAVAILABLE);
+  assert.equal(low.error.includes("balance"), false);
+  const missingProduct = interpretRakibBuy(404, { error: "not_found", detail: "Product not found." });
+  assert.equal(missingProduct.ok, false);
+  if (missingProduct.ok) return;
+  assert.equal(missingProduct.uncertain, false);
+  assert.equal(missingProduct.error, RAKIB_MISSING);
+  const stock = interpretRakibBuy(409, { error: "out_of_stock", detail: "none left" });
+  assert.equal(stock.ok, false);
+  if (stock.ok) return;
+  assert.equal(stock.error, RAKIB_STOCK);
+  const busy = interpretRakibBuy(429, { error: "rate_limited", detail: "slow down" });
+  assert.equal(busy.ok, false);
+  if (busy.ok) return;
+  assert.equal(busy.error, RAKIB_BUSY);
+  assert.equal(pinsPurchaseKey(busy.error), false);
+  const supplierBalance = interpretRakibBuy(402, { error: "payment_required", detail: "Insufficient wallet balance" });
+  assert.equal(supplierBalance.ok, false);
+  if (supplierBalance.ok) return;
+  assert.equal(supplierBalance.error, RAKIB_UNAVAILABLE);
+  assert.equal(supplierBalance.error.includes("balance"), false);
+  const trace = rakibFailureTrace({ status: 402, payload: { error: "payment_required", detail: "Insufficient wallet balance", keys: ["secret-value"] }, productId: 128, quantity: 1, ms: 180, json: true });
+  assert.match(trace, /POST \/buy product 128 qty 1 status 402 low_balance/);
+  assert.equal(trace.includes("secret-value"), false);
+  assert.equal(trace.includes("Bearer"), false);
   const nested = interpretRakibBuy(201, {
     order_id: 44,
     product: "PIA VPN 7 DAYS",

@@ -159,6 +159,8 @@ test("a RakibSocials refusal does not charge and is not fetched again", async ()
       assert.match(placed.error, /wallet was not charged/i);
       assert.equal(placed.error.includes("out of stock"), false);
       assert.equal(placed.error.includes("rakib-secret"), false);
+      assert.match(placed.trace || "", /POST \/buy product 8841 qty 2 status 422 rejected/);
+      assert.equal((placed.trace || "").includes("rakib-secret"), false);
     }
     assert.deepEqual(calls, ["POST https://rakibsocials.com/api/v1/buy"]);
   } finally {
