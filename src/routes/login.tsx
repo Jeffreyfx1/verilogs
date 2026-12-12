@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { Glyph, glyph } from "@/components/icons";
 import { toast } from "sonner";
@@ -13,8 +13,8 @@ function LoginPage() {
   const user = useUser();
   const login = useStore((s) => s.login);
   const nav = useNavigate();
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
+  const emailRef = useRef<HTMLInputElement>(null);
+  const pending = useRef(false);
   const [show, setShow] = useState(false);
   const [help, setHelp] = useState(false);
   const [remember, setRemember] = useState(true);
@@ -23,7 +23,7 @@ function LoginPage() {
   useEffect(() => {
     try {
       const saved = localStorage.getItem("verilogs.email");
-      if (saved) setEmail(saved);
+      if (saved && emailRef.current && !emailRef.current.value) emailRef.current.value = saved;
     } catch {
       /* ignore */
     }
@@ -45,15 +45,20 @@ function LoginPage() {
     else if (user) nav({ to: user.role === "admin" ? "/admin" : "/dashboard", replace: true });
   }, [ready, draft, user, nav]);
 
-  const submit = async (e: React.FormEvent) => {
+  const submit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (pending.current) return;
+    pending.current = true;
+    const form = new FormData(e.currentTarget);
+    const nextEmail = String(form.get("email") || "");
+    const nextPassword = String(form.get("password") || "");
     setBusy(true);
     try {
-      const err = await login(email, password, remember);
+      const err = await login(nextEmail, nextPassword, remember);
       if (err) toast.error(err);
       else {
         try {
-          if (remember) localStorage.setItem("verilogs.email", email);
+          if (remember) localStorage.setItem("verilogs.email", nextEmail.trim());
           else localStorage.removeItem("verilogs.email");
         } catch {
           /* ignore */
@@ -62,6 +67,7 @@ function LoginPage() {
     } catch {
       toast.error("Could not reach the shop. Try again.");
     } finally {
+      pending.current = false;
       setBusy(false);
     }
   };
@@ -79,11 +85,11 @@ function LoginPage() {
           <p className="mt-1 text-sm text-muted">Use your email or a Google account.</p>
           <form onSubmit={submit} className="mt-5 space-y-3">
             <Field label="Email">
-              <input className={inputClass} type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@email.com" />
+              <input ref={emailRef} name="email" className={inputClass} type="email" required autoComplete="username" placeholder="you@email.com" />
             </Field>
             <Field label="Password">
               <span className="relative block">
-                <input className={inputClass} type={show ? "text" : "password"} required value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password" />
+                <input name="password" className={inputClass} type={show ? "text" : "password"} required autoComplete="current-password" placeholder="Password" />
                 <button type="button" className="absolute right-3 top-2.5 text-muted" onClick={() => setShow((v) => !v)} aria-label="Show password">
                   {show ? <Glyph icon={glyph.eyeOff} className="size-4" /> : <Glyph icon={glyph.eye} className="size-4" />}
                 </button>

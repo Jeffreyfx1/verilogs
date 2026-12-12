@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import { create } from "zustand";
 import { normalizeData, defaultSettings, serverSlots, type Announcement, type Data, type Faq, type Provider, type SyncReport } from "@/lib/catalog";
 import { pullShop, shopAct } from "@/lib/shop-fns";
+import { claimRevision, isSessionWrite, settleRevision } from "@/lib/session-flight";
 
 type ShopState = { error: string | null; state: Data; report: SyncReport | null; orderId?: string };
 
@@ -46,15 +47,28 @@ export type Store = Data & Actions;
 
 let booted = false;
 let rev = 0;
+let loginFlight: Promise<ShopState> | null = null;
 const purchaseKeys = new Map<string, string>();
 
 export const useStore = create<Store>((set) => {
   const adopt = (state: Data) => set({ ...normalizeData(state), ready: true });
   const run = async (op: string, payload?: Record<string, unknown>) => {
-    const mine = ++rev;
-    const res = await act(op, payload);
-    if (mine === rev) adopt(res.state);
-    return res;
+    if (op === "login" && loginFlight) return loginFlight;
+    const exec = async () => {
+      const claimed = claimRevision(rev);
+      rev = claimed.rev;
+      const res = await act(op, payload);
+      const settled = settleRevision(rev, claimed.mine, isSessionWrite(op));
+      rev = settled.rev;
+      if (settled.adopt) adopt(res.state);
+      return res;
+    };
+    if (op !== "login") return exec();
+    const flight = exec().finally(() => {
+      if (loginFlight === flight) loginFlight = null;
+    });
+    loginFlight = flight;
+    return flight;
   };
   return {
     ...normalizeData({ settings: defaultSettings(), faqs: [], announcements: [] }),

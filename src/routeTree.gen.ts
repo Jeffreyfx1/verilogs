@@ -47,6 +47,7 @@ import { Route as AdminVeraAnalyticsRouteImport } from './routes/admin/vera-anal
 import { Route as AdminWebhooksRouteImport } from './routes/admin/webhooks'
 import { Route as AdminWebsiteRouteImport } from './routes/admin/website'
 import { Route as AdminWebsiteImagesRouteImport } from './routes/admin/website-images'
+import { Route as ApiClientLogRouteImport } from './routes/api/client-log'
 import { Route as DashboardIndexRouteImport } from './routes/dashboard/index'
 import { Route as DashboardAirtimeRouteImport } from './routes/dashboard/airtime'
 import { Route as DashboardAnnouncementsRouteImport } from './routes/dashboard/announcements'
@@ -266,6 +267,11 @@ const AdminWebsiteImagesRoute = AdminWebsiteImagesRouteImport.update({
   path: '/website-images',
   getParentRoute: () => AdminRoute,
 } as any)
+const ApiClientLogRoute = ApiClientLogRouteImport.update({
+  id: '/api/client-log',
+  path: '/api/client-log',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const DashboardIndexRoute = DashboardIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -446,6 +452,7 @@ export interface FileRoutesByFullPath {
   '/admin/webhooks': typeof AdminWebhooksRoute
   '/admin/website': typeof AdminWebsiteRoute
   '/admin/website-images': typeof AdminWebsiteImagesRoute
+  '/api/client-log': typeof ApiClientLogRoute
   '/dashboard/airtime': typeof DashboardAirtimeRoute
   '/dashboard/announcements': typeof DashboardAnnouncementsRoute
   '/dashboard/bills': typeof DashboardBillsRoute
@@ -511,6 +518,7 @@ export interface FileRoutesByTo {
   '/admin/webhooks': typeof AdminWebhooksRoute
   '/admin/website': typeof AdminWebsiteRoute
   '/admin/website-images': typeof AdminWebsiteImagesRoute
+  '/api/client-log': typeof ApiClientLogRoute
   '/dashboard/airtime': typeof DashboardAirtimeRoute
   '/dashboard/announcements': typeof DashboardAnnouncementsRoute
   '/dashboard/bills': typeof DashboardBillsRoute
@@ -579,6 +587,7 @@ export interface FileRoutesById {
   '/admin/webhooks': typeof AdminWebhooksRoute
   '/admin/website': typeof AdminWebsiteRoute
   '/admin/website-images': typeof AdminWebsiteImagesRoute
+  '/api/client-log': typeof ApiClientLogRoute
   '/dashboard/airtime': typeof DashboardAirtimeRoute
   '/dashboard/announcements': typeof DashboardAnnouncementsRoute
   '/dashboard/bills': typeof DashboardBillsRoute
@@ -649,6 +658,7 @@ export interface FileRouteTypes {
     | '/admin/webhooks'
     | '/admin/website'
     | '/admin/website-images'
+    | '/api/client-log'
     | '/dashboard/airtime'
     | '/dashboard/announcements'
     | '/dashboard/bills'
@@ -714,6 +724,7 @@ export interface FileRouteTypes {
     | '/admin/webhooks'
     | '/admin/website'
     | '/admin/website-images'
+    | '/api/client-log'
     | '/dashboard/airtime'
     | '/dashboard/announcements'
     | '/dashboard/bills'
@@ -781,6 +792,7 @@ export interface FileRouteTypes {
     | '/admin/webhooks'
     | '/admin/website'
     | '/admin/website-images'
+    | '/api/client-log'
     | '/dashboard/airtime'
     | '/dashboard/announcements'
     | '/dashboard/bills'
@@ -830,6 +842,7 @@ export interface RootRouteChildren {
   RegisterRoute: typeof RegisterRoute
   SupportRoute: typeof SupportRoute
   TermsRoute: typeof TermsRoute
+  ApiClientLogRoute: typeof ApiClientLogRoute
   PurchaseResultOrderIdRoute: typeof PurchaseResultOrderIdRoute
   ApiGetatextWebhookRoute: typeof ApiGetatextWebhookRoute
   ApiGoogleCallbackRoute: typeof ApiGoogleCallbackRoute
@@ -1107,6 +1120,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/admin/website-images'
       preLoaderRoute: typeof AdminWebsiteImagesRouteImport
       parentRoute: typeof AdminRoute
+    }
+    '/api/client-log': {
+      id: '/api/client-log'
+      path: '/api/client-log'
+      fullPath: '/api/client-log'
+      preLoaderRoute: typeof ApiClientLogRouteImport
+      parentRoute: typeof rootRouteImport
     }
     '/dashboard/': {
       id: '/dashboard/'
@@ -1444,6 +1464,7 @@ const rootRouteChildren: RootRouteChildren = {
   RegisterRoute: RegisterRoute,
   SupportRoute: SupportRoute,
   TermsRoute: TermsRoute,
+  ApiClientLogRoute: ApiClientLogRoute,
   PurchaseResultOrderIdRoute: PurchaseResultOrderIdRoute,
   ApiGetatextWebhookRoute: ApiGetatextWebhookRoute,
   ApiGoogleCallbackRoute: ApiGoogleCallbackRoute,

@@ -131,9 +131,13 @@ export async function registerUser(data: Data, input: { name: string; email: str
 
 export async function loginUser(data: Data, email: string, password: string) {
   const user = data.users.find((u) => u.email === email.trim().toLowerCase());
-  if (!user || !user.passwordHash) return { error: "Email or password is incorrect.", data };
-  if ((await hashPassword(password)) !== user.passwordHash) return { error: "Email or password is incorrect.", data };
-  return { error: null, data, userId: user.id };
+  if (!user) return { error: "Email or password is incorrect.", data, reason: "unknown" as const };
+  if (!user.passwordHash) {
+    if (user.google) return { error: "This account uses Google sign-in. Continue with Google on this device.", data, reason: "google-only" as const };
+    return { error: "Email or password is incorrect.", data, reason: "no-password" as const };
+  }
+  if ((await hashPassword(password)) !== user.passwordHash) return { error: "Email or password is incorrect.", data, reason: "bad-password" as const };
+  return { error: null, data, userId: user.id, reason: "ok" as const };
 }
 
 export function completeGoogle(data: Data, draft: Draft | null, input: { name: string; phone: string }) {

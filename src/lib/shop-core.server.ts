@@ -1,4 +1,5 @@
 import { deleteCookie, getCookie, getRequestUrl, setCookie } from "@tanstack/react-start/server";
+import { sessionCookieOptions, sessionCookieSecure, authLogLine } from "@/lib/session-cookie";
 import { getSql } from "@/lib/db";
 import { freshData, normalizeData, quoteProduct, resolveNumberServer, serverLabel, topupQuote, withAdminLogin, type Data, type Order, type Product, type SyncReport } from "@/lib/catalog";
 import { customerPrice, profitsFromSettings, sellQuote, summarizeProfit } from "@/lib/pricing";
@@ -97,14 +98,21 @@ function locked<T>(fn: () => Promise<T>): Promise<T> {
   return run;
 }
 
+function cookieSecure() {
+  if (sessionCookieSecure(process.env.APP_URL || "")) return true;
+  try {
+    return getRequestUrl({ xForwardedProto: true }).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 function cookieOpts(remember = true) {
-  return {
-    httpOnly: true,
-    path: "/",
-    sameSite: "lax" as const,
-    ...(remember ? { maxAge: 60 * 60 * 24 * 30 } : {}),
-    secure: (process.env.APP_URL || "").startsWith("https://"),
-  };
+  return sessionCookieOptions(remember, cookieSecure());
+}
+
+function reportLogin(result: "ok" | "rejected", reason: string, cookie: "set" | "unset" | "failed", remember: boolean) {
+  console.info(authLogLine({ result, reason, cookie, secure: cookieSecure(), remember }));
 }
 
 function touchCookie(token: string, remember = true) {
@@ -437,12 +445,22 @@ async function runAct(op: string, payload: Record<string, unknown>): Promise<App
         await rotateSession(session.token, userId, payload.remember !== false);
       }
     } else if (op === "login") {
+      const remember = payload.remember !== false;
       const out = await loginUser(doc, str("email"), str("password"));
       error = out.error;
       if (!error && out.userId) {
         userId = out.userId;
         draft = null;
-        await rotateSession(session.token, userId, payload.remember !== false);
+        try {
+          await rotateSession(session.token, userId, remember);
+          reportLogin("ok", "ok", "set", remember);
+        } catch (err) {
+          reportLogin("ok", "session-failed", "failed", remember);
+          console.error("auth event=login session write failed", err instanceof Error ? err.name : "error");
+          throw err;
+        }
+      } else {
+        reportLogin("rejected", out.reason || "unknown", "unset", remember);
       }
     } else if (op === "logout") {
       userId = null;
@@ -451,7 +469,7 @@ async function runAct(op: string, payload: Record<string, unknown>): Promise<App
         const sql = await getSql();
         await sql`delete from shop_sessions where token = ${session.token}`;
       }
-      deleteCookie(COOKIE, cookieOpts(true));
+      deleteCookie(COOKIE, cookieOpts(false));
     } else if (op === "completeGoogle") {
       const out = completeGoogle(doc, draft, { name: str("name"), phone: str("phone") });
       doc = out.data;

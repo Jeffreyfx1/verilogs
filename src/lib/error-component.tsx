@@ -1,9 +1,9 @@
 import { useEffect } from "react";
 import type { ErrorComponentProps } from "@tanstack/react-router";
 import { Glyph, glyph } from "@/components/icons";
+import { clientDiagnostic, isStaleModuleError, staleModuleCopy } from "@/lib/stale-module";
 
 const FALLBACK_MESSAGE = "An unexpected error occurred. Try reloading the page.";
-const STALE_MODULE = /Importing a module script failed|Failed to fetch dynamically imported module|error loading dynamically imported module/i;
 
 function errorMessage(error: unknown): string {
   if (error instanceof Error && error.message) return error.message;
@@ -11,15 +11,39 @@ function errorMessage(error: unknown): string {
   return FALLBACK_MESSAGE;
 }
 
+async function dropStaleShell() {
+  if ("serviceWorker" in navigator) {
+    const regs = await navigator.serviceWorker.getRegistrations();
+    await Promise.all(regs.map((reg) => reg.unregister().catch(() => undefined)));
+  }
+  if ("caches" in window) {
+    const keys = await caches.keys();
+    await Promise.all(keys.filter((key) => key.startsWith("verilogs-shell")).map((key) => caches.delete(key)));
+  }
+}
+
 export function AppErrorComponent({ error }: ErrorComponentProps) {
   const message = errorMessage(error);
+  const stale = isStaleModuleError(message);
   useEffect(() => {
-    if (!STALE_MODULE.test(message)) return;
+    const path = window.location.pathname;
+    const report = clientDiagnostic({ kind: stale ? "stale-module" : "route-error", path, detail: message });
+    void fetch("/api/client-log", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(report),
+      keepalive: true,
+    }).catch(() => undefined);
+    if (!stale) return;
     const key = "verilogs-module-reload";
-    if (sessionStorage.getItem(key)) return;
-    sessionStorage.setItem(key, "1");
-    window.location.reload();
-  }, [message]);
+    try {
+      if (sessionStorage.getItem(key)) return;
+      sessionStorage.setItem(key, "1");
+    } catch {
+      return;
+    }
+    void dropStaleShell().finally(() => window.location.reload());
+  }, [message, stale]);
   return (
     <main
       className={
@@ -31,9 +55,7 @@ export function AppErrorComponent({ error }: ErrorComponentProps) {
         <Glyph icon={glyph.alert} className="size-10" />
       </span>
       <h1 className="text-lg font-semibold">Something went wrong</h1>
-      <p className="max-w-md text-sm break-words text-zinc-500 dark:text-zinc-400">
-        {STALE_MODULE.test(message) ? "The page was still on the previous version. Reload it." : message}
-      </p>
+      <p className="max-w-md text-sm break-words text-zinc-500 dark:text-zinc-400">{staleModuleCopy(message)}</p>
     </main>
   );
 }

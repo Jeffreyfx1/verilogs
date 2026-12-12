@@ -5,7 +5,8 @@ export function PwaRegister() {
   useEffect(() => {
     if (window.parent !== window) return;
     if (!("serviceWorker" in navigator)) return;
-    void navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+    const ready = navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" }).catch(() => navigator.serviceWorker.register("/sw.js"));
+    void ready.then((reg) => reg.update()).catch(() => undefined);
   }, []);
   return null;
 }
