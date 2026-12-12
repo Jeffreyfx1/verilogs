@@ -62,7 +62,7 @@ export function customerAccounts(accounts: ParsedAccount[]): ParsedAccount[] {
 function technicalDelivery(value: string) {
   const text = value.trim();
   if (!text) return true;
-  if (text.startsWith("{") || text.startsWith("[") || text.startsWith("<")) return true;
+  if (text.startsWith("<")) return true;
   return /<!doctype|<html|stack trace/i.test(text);
 }
 

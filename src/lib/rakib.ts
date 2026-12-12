@@ -285,20 +285,48 @@ export const RAKIB_BUSY = "The supplier is busy right now. The wallet was not ch
 export const RAKIB_UNCONFIRMED = "The supplier did not confirm the order. The wallet was not charged. This attempt was not sent again. You can start a new purchase.";
 export const RAKIB_PENDING = "The supplier returned an order without the account details. The wallet was not charged. This attempt was not sent again. You can start a new purchase.";
 export const RAKIB_RETRY = "This attempt was not confirmed and was not sent again. The wallet was not charged. Start a new purchase.";
+/** Saved credentials exist, but the wallet write did not finish. Must not invite another buy. */
+export const RAKIB_WALLET_HELD = "The purchase was saved, but the wallet update did not finish. It was not sent again and will not be charged twice. Check Orders shortly.";
+/** The wallet debit is already recorded. The order still has to be shown. Must not invite another buy. */
+export const RAKIB_ORDER_HELD = "The purchase was saved and the wallet debit is recorded. It was not sent again. Check Orders shortly.";
+/** The supplier accepted the buy, but the database did not keep it. Pins the same attempt. */
+export const RAKIB_UNSAVED = "The purchase could not be saved. It is in reconciliation, it was not sent again, and the wallet was not charged.";
 
 /** Same phrase the shop uses to keep one in-flight checkout on the same key. Rakib uncertain results must not match it. */
 export function pinsPurchaseKey(error: string) {
   return /already processing|reconciliation|reconciled/i.test(error);
 }
 
+const NESTED_BOX = ["data", "order", "result", "payload"];
+
+/** Order id and keys may sit on the buy body, under data/order/result, or on each item of a list. */
+function boxesOf(payload: unknown) {
+  const out: Record<string, unknown>[] = [];
+  const visit = (value: unknown, depth: number) => {
+    if (depth > 4) return;
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item, depth + 1);
+      return;
+    }
+    const record = recordOf(value);
+    if (!record) return;
+    out.push(record);
+    for (const key of NESTED_BOX) visit(record[key], depth + 1);
+  };
+  visit(payload, 0);
+  return out;
+}
+
+function hasKeys(box: Record<string, unknown>) {
+  const keys = box.keys;
+  if (keys == null || keys === "") return false;
+  if (Array.isArray(keys) && keys.length === 0) return false;
+  return true;
+}
+
 function buyBox(payload: unknown) {
-  const record = recordOf(payload);
-  const nested = record ? recordOf(record.data) : null;
-  for (const box of [record, nested]) {
-    if (!box) continue;
-    if (textOf(box.order_id) || textOf(box.orderId) || Array.isArray(box.keys)) return box;
-  }
-  return record;
+  const boxes = boxesOf(payload);
+  return boxes.find((box) => orderIdOf(box)) || boxes.find((box) => hasKeys(box)) || boxes[0] || null;
 }
 
 function orderIdOf(box: Record<string, unknown> | null) {
@@ -416,9 +444,10 @@ function appendDelivery(lines: string[], item: unknown, depth = 0) {
   }
   const record = recordOf(item);
   if (!record) return;
-  if (record.keys != null && record.keys !== "") {
-    appendDelivery(lines, record.keys, depth + 1);
-    return;
+  if (record.keys != null && record.keys !== "" && !(Array.isArray(record.keys) && record.keys.length === 0)) {
+    const before = lines.length;
+    appendDelivery(lines, unwrapKeyText(record.keys), depth + 1);
+    if (lines.length > before) return;
   }
   const nested: unknown[] = [];
   for (const [key, value] of Object.entries(record)) {
@@ -436,17 +465,32 @@ function appendDelivery(lines: string[], item: unknown, depth = 0) {
   for (const child of nested) appendDelivery(lines, child, depth + 1);
 }
 
+function unwrapKeyText(value: unknown) {
+  if (typeof value !== "string") return value;
+  const text = value.trim();
+  if (!text.startsWith("{") && !text.startsWith("[")) return value;
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return value;
+  }
+}
+
 /** Keys from POST /buy. Strings, numbers, and objects use only fields the provider returned. Charge, product name and order id are not customer delivery. */
 export function readRakibDelivery(payload: unknown) {
-  const record = recordOf(payload);
-  const nested = record ? recordOf(record.data) : null;
   const lines: string[] = [];
-  for (const box of [record, nested]) {
-    if (!box || box.keys == null || box.keys === "") continue;
-    appendDelivery(lines, box.keys);
-    if (lines.length) break;
+  for (const box of boxesOf(payload)) {
+    if (!hasKeys(box)) continue;
+    appendDelivery(lines, unwrapKeyText(box.keys));
   }
-  return lines.join("\n").slice(0, 4000);
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const line of lines) {
+    if (seen.has(line)) continue;
+    seen.add(line);
+    unique.push(line);
+  }
+  return unique.join("\n").slice(0, 4000);
 }
 
 function safeTrace(value: string) {

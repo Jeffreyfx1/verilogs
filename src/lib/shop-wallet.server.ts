@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Data, Order } from "@/lib/catalog";
 import { getSql } from "@/lib/db";
+import { deferWalletReconcile } from "@/lib/rakib-recover";
 import { uid } from "@/lib/money";
 import {
   classifyWallet,
@@ -373,7 +374,7 @@ export async function beginPurchaseKey(input: { key: string; userId: string; pro
   return "busy" as const;
 }
 
-export async function markPurchaseKey(key: string, status: "failed" | "completed" | "needs_reconcile" | "needs_review", patch?: { orderId?: string; providerOrderId?: string; amount?: number; detail?: string }) {
+export async function markPurchaseKey(key: string, status: "failed" | "completed" | "needs_reconcile" | "needs_review" | "started", patch?: { orderId?: string; providerOrderId?: string; amount?: number; detail?: string }) {
   if (!key) return;
   const sql = await getSql();
   await sql.query(
@@ -418,6 +419,7 @@ export async function reconcilePurchases(doc: Data): Promise<{ doc: Data; change
   let next = doc;
   let changed = false;
   for (const row of rows) {
+    if (deferWalletReconcile(row.detail || "", row.provider_order_id || "")) continue;
     const amount = Math.round(Number(row.amount) || 0);
     if (amount <= 0) continue;
     const moved = await debitBalance(row.user_id, amount, "purchase:" + row.key, "Reconciled purchase");

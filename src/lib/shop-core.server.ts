@@ -21,7 +21,7 @@ import { mergeServicePrices } from "@/lib/service-search";
 import { isPureGreeting, mentionedCountry, mentionedService } from "@/lib/vera-mind";
 import { applyLiveToOrder, getatextCancelResult, mapGetaTextRental, orderIsOpen } from "@/lib/number-live";
 import { placeOnProvider } from "@/lib/fulfill.server";
-import { RAKIB_RETRY } from "@/lib/rakib";
+import { RAKIB_ORDER_HELD, RAKIB_RETRY, RAKIB_UNSAVED, RAKIB_WALLET_HELD } from "@/lib/rakib";
 import {
   clearProducts,
   countExistingProducts,
@@ -676,18 +676,50 @@ export async function connectGoogle(profile: { email: string; name: string }) {
   return { needsPhone: out.needsPhone, role: out.userId ? doc.users.find((u) => u.id === out.userId)?.role : "customer", token };
 }
 
+async function savePurchaseKey(key: string, status: Parameters<typeof markPurchaseKey>[1], patch?: Parameters<typeof markPurchaseKey>[2]) {
+  let last: unknown;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      await markPurchaseKey(key, status, patch);
+      return true;
+    } catch (err) {
+      last = err;
+    }
+  }
+  console.error("purchase key save failed", last instanceof Error ? last.name : "error");
+  return false;
+}
+
 async function settleRakibHold(
-  _doc: Data,
-  _user: { id: string; balance: number },
-  _quoted: Product,
-  _provider: { id: string; name: string; baseUrl: string; currency?: string; usdRate?: number },
-  _key: string,
+  doc: Data,
+  user: { id: string },
+  key: string,
 ): Promise<{ error: string | null; data: Data; orderId: string } | null> {
+  const { recoverRakibHolds } = await import("@/lib/rakib-recover.server");
+  const recovered = await recoverRakibHolds(doc, { key, userId: user.id });
+  if (recovered.restored > 0 && recovered.orderId) return { error: null, data: recovered.doc, orderId: recovered.orderId };
+  if (recovered.held) return { error: RAKIB_WALLET_HELD, data: recovered.doc, orderId: "" };
   return null;
 }
 
 export async function settleOpenRakib(doc: Data): Promise<{ doc: Data; changed: boolean }> {
-  return { doc, changed: false };
+  const { recoverRakibHolds } = await import("@/lib/rakib-recover.server");
+  const recovered = await recoverRakibHolds(doc);
+  return { doc: recovered.doc, changed: recovered.changed };
+}
+
+export async function recoverRakibNow() {
+  const doc = await loadLight();
+  const { recoverRakibHolds } = await import("@/lib/rakib-recover.server");
+  const recovered = await recoverRakibHolds(doc);
+  if (recovered.changed) await saveDoc(recovered.doc);
+  return {
+    error: null as string | null,
+    restored: recovered.restored,
+    missing: recovered.missing,
+    uncertain: recovered.uncertain,
+    debited: recovered.debited,
+  };
 }
 
 function reviewDetail(placed: { error: string; httpStatus?: number; hold?: string; trace?: string; heldDelivery?: string }) {
@@ -696,7 +728,7 @@ function reviewDetail(placed: { error: string; httpStatus?: number; hold?: strin
   const trace = placed.trace ? ` · ${placed.trace}` : "";
   const head = `${marker}${placed.error}${http}${trace}`.trim().slice(0, 300);
   if (!placed.heldDelivery) return head;
-  return `${head}\nheld-fulfilment\n${placed.heldDelivery}`.slice(0, 4500);
+  return `${head}\nheld-fulfilment\n${placed.heldDelivery}`.slice(0, 12000);
 }
 
 async function completePurchase(doc: Data, userId: string | null, productId: string, extra: { phone?: string; amount?: number; detail?: string; idempotencyKey?: string }) {
@@ -775,9 +807,16 @@ async function completePurchase(doc: Data, userId: string | null, productId: str
     if (gate === "busy") {
       if (rakib && key) {
         const sql = await getSql();
-        const own = await sql.query<{ status: string; created_at: string }>("select status, created_at::text as created_at from shop_idempotency where key = $1", [key]);
+        const own = await sql.query<{ status: string; created_at: string; detail: string }>("select status, created_at::text as created_at, detail from shop_idempotency where key = $1", [key]);
         const age = Date.now() - Date.parse(own[0]?.created_at || "");
         if (own[0]?.status === "started" && (!Number.isFinite(age) || age >= 90_000)) {
+          const kept = String(own[0]?.detail || "");
+          if (kept.includes("held-fulfilment")) {
+            await markPurchaseKey(key, "needs_review");
+            const settled = await settleRakibHold(doc, user, key);
+            if (settled) return settled;
+            return { error: RAKIB_WALLET_HELD, data: doc };
+          }
           await markPurchaseKey(key, "needs_review", { detail: "Stale in-flight attempt flagged for manual review. It was not sent again and does not block a new purchase." });
           return { error: RAKIB_RETRY, data: doc };
         }
@@ -785,7 +824,7 @@ async function completePurchase(doc: Data, userId: string | null, productId: str
       return { error: "This purchase is already processing.", data: doc };
     }
     if (gate === "review") {
-      const settled = await settleRakibHold(doc, user, quoted, provider, key);
+      const settled = await settleRakibHold(doc, user, key);
       if (settled) return settled;
       if (rakib) return { error: RAKIB_RETRY, data: doc };
       return { error: "This purchase is already in reconciliation. The wallet was not charged again.", data: doc };
@@ -810,6 +849,28 @@ async function completePurchase(doc: Data, userId: string | null, productId: str
       "update shop_idempotency set detail = $2 where key = $1 and status = 'started' and detail = ''",
       [key, `rakib product ${supplierId} quantity ${quantity}`.slice(0, 180)],
     );
+  }
+  if (rakib && key) {
+    const sql = await getSql();
+    const open = await sql.query<{ key: string }>(
+      `select key from shop_idempotency
+       where user_id = $1 and product_id = $2 and key <> $3
+         and status in ('needs_review', 'needs_reconcile', 'started')
+         and (
+           detail like '%held-fulfilment%'
+           or (status = 'needs_reconcile' and provider_order_id <> '' and provider_order_id !~ '^[0-9]+$')
+         )
+       order by created_at
+       limit 1`,
+      [user.id, quoted.id, key],
+    );
+    if (open[0]) {
+      await markPurchaseKey(key, "failed", { detail: "Not sent. Saved account details for this product were already held." });
+      const { recoverRakibHolds } = await import("@/lib/rakib-recover.server");
+      const recovered = await recoverRakibHolds(doc, { key: open[0].key, userId: user.id });
+      if (recovered.restored > 0 && recovered.orderId) return { error: null, data: recovered.doc, orderId: recovered.orderId };
+      return { error: RAKIB_WALLET_HELD, data: recovered.changed ? recovered.doc : doc };
+    }
   }
   let reserved = false;
   if (logsLike) {
@@ -846,6 +907,18 @@ async function completePurchase(doc: Data, userId: string | null, productId: str
   }
   const cost = placed.cost > 0 ? placed.cost : priced.costNgn;
   const gain = charge - cost;
+  const delivery = placed.delivery || "";
+  if (rakib && key) {
+    const saved = await savePurchaseKey(key, "started", {
+      providerOrderId: placed.providerRef || "",
+      amount: charge,
+      detail: reviewDetail({ error: "Supplier accepted the order.", hold: "rakib", heldDelivery: delivery }),
+    });
+    if (!saved) {
+      console.error(`rakib fulfilment unsaved providerOrder=${placed.providerRef || "none"} key=${key.slice(0, 12)}`);
+      return { error: RAKIB_UNSAVED, data: doc };
+    }
+  }
   const ledgerRef = "purchase:" + (key || uid("ord"));
   const debited = await debitBalance(user.id, charge, ledgerRef, quoted.name);
   const reconcileDetail = JSON.stringify({
@@ -863,11 +936,14 @@ async function completePurchase(doc: Data, userId: string | null, productId: str
     detail: extra.detail || quoted.description,
   });
   if (!debited.ok) {
+    if (key && rakib) {
+      await savePurchaseKey(key, "needs_review", { providerOrderId: placed.providerRef || "", amount: charge });
+      return { error: RAKIB_WALLET_HELD, data: doc };
+    }
     if (key) await markPurchaseKey(key, "needs_reconcile", { providerOrderId: placed.ref, amount: charge, detail: reconcileDetail });
     return { error: "The provider accepted the order, but the wallet update did not finish. It is flagged for reconciliation and will not be charged twice.", data: doc };
   }
   const numberLike = quoted.category === "number" || quoted.category === "numbers" || quoted.category === "rent" || quoted.category === "usa";
-  const delivery = placed.delivery || "";
   const providerRef = placed.providerRef || (numberLike ? placed.ref : "");
   const ready = { ...doc, products: [quoted], users: doc.users.map((item) => (item.id === user.id ? { ...item, balance: debited.balance + charge } : item)) };
   const bought = buyProduct(ready, userId, quoted.id, {
@@ -888,6 +964,10 @@ async function completePurchase(doc: Data, userId: string | null, productId: str
     expiresAt: placed.expiresAt || "",
   });
   if (bought.error) {
+    if (key && rakib) {
+      await savePurchaseKey(key, "needs_review", { providerOrderId: placed.providerRef || "", amount: charge });
+      return { error: RAKIB_ORDER_HELD, data: doc };
+    }
     if (key) await markPurchaseKey(key, "needs_reconcile", { providerOrderId: placed.ref, amount: charge, detail: reconcileDetail });
     return { error: "The provider accepted the order. The wallet debit is recorded and the order will be reconciled.", data: doc };
   }
@@ -896,30 +976,43 @@ async function completePurchase(doc: Data, userId: string | null, productId: str
     products: [] as Data["products"],
     users: bought.data.users.map((item) => (item.id === user.id ? { ...item, balance: debited.balance } : item)),
   };
-  if (key) await markPurchaseKey(key, "completed", { orderId: data.orders[0]?.id || "", providerOrderId: placed.ref, amount: charge, detail: reconcileDetail });
+  if (key) {
+    await savePurchaseKey(key, "completed", {
+      orderId: data.orders[0]?.id || "",
+      providerOrderId: rakib ? (placed.providerRef || "") : placed.ref,
+      amount: charge,
+      detail: rakib ? "" : reconcileDetail,
+    });
+  }
   if (!reserved) await decrementStock(quoted.id);
   const order = data.orders[0];
   if (order) {
-    try {
-      const host = (() => { try { return new URL(provider.baseUrl).hostname; } catch { return provider.name; } })();
-      const { rememberFulfilment } = await import("@/lib/fulfilment.server");
-      await rememberFulfilment({
-        orderId: order.id,
-        userId: user.id,
-        category: order.category,
-        title: order.title,
-        providerId: provider.id,
-        provider: host,
-        providerRef: order.providerOrderId || "",
-        phone: order.phone || "",
-        country: order.country || "",
-        service: order.service || "",
-        delivery: order.delivery || order.code || "",
-        status: order.status,
-      });
-    } catch (err) {
-      console.error("fulfilment save skipped", err instanceof Error ? err.message : err);
+    let last: unknown;
+    let savedFulfilment = false;
+    for (let attempt = 0; attempt < 3 && !savedFulfilment; attempt += 1) {
+      try {
+        const host = (() => { try { return new URL(provider.baseUrl).hostname; } catch { return provider.name; } })();
+        const { rememberFulfilment } = await import("@/lib/fulfilment.server");
+        await rememberFulfilment({
+          orderId: order.id,
+          userId: user.id,
+          category: order.category,
+          title: order.title,
+          providerId: provider.id,
+          provider: rakib ? "" : host,
+          providerRef: rakib ? (placed.providerRef || "") : (order.providerOrderId || ""),
+          phone: order.phone || "",
+          country: order.country || "",
+          service: order.service || "",
+          delivery: order.delivery || order.code || "",
+          status: order.status,
+        });
+        savedFulfilment = true;
+      } catch (err) {
+        last = err;
+      }
     }
+    if (!savedFulfilment) console.error("fulfilment save skipped", last instanceof Error ? last.name : "error");
   }
   if (order && order.status === "completed") {
     await settleReferral({ buyerId: user.id, orderId: order.id, amount: charge, profit: gain, orderStatus: order.status });

@@ -467,6 +467,14 @@ export const rakibPurchaseReport = createServerFn({ method: "GET" }).handler(asy
   return report();
 });
 
+export const recoverRakibPurchases = createServerFn({ method: "POST" })
+  .validator(() => ({}))
+  .handler(async () => {
+    await adminOnly();
+    const { recoverRakibNow } = await core();
+    return recoverRakibNow();
+  });
+
 export const saveLogProvider = createServerFn({ method: "POST" })
   .validator((input: Record<string, unknown>) => input)
   .handler(async ({ data }) => {

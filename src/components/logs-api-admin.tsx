@@ -3,7 +3,7 @@ import { toast } from "sonner";
 import { Button, Field, inputClass } from "@/components/ui";
 import { ACCSZONE_MAP, ACCSZONE_PAGE, logoSlot } from "@/lib/logs-map";
 import { naira } from "@/lib/money";
-import { logProviders, previewLogProvider, rakibPurchaseReport, refreshLogos, removeLogProvider, runLogImport, saveLogProvider, saveProductLogo, testLogProvider } from "@/lib/shop-fns";
+import { logProviders, previewLogProvider, rakibPurchaseReport, recoverRakibPurchases, refreshLogos, removeLogProvider, runLogImport, saveLogProvider, saveProductLogo, testLogProvider } from "@/lib/shop-fns";
 
 type ProviderRow = {
   id: string;
@@ -160,7 +160,7 @@ export function LogsApiAdmin() {
                 <p className="text-xs text-muted">{row.method} {row.baseUrl}{row.productsPath} · {row.hasKey ? "key saved" : "no key"} · {row.lastImported} imported{row.lastUpdated ? ` · catalogue ${row.lastUpdated}` : ""}</p>
                 {row.lastError ? <p className="text-xs text-danger">{row.lastError}</p> : null}
                 {row.baseUrl.includes("rakibsocials.com") ? <p className="text-xs text-muted">VPN and TextPlus only. Purchases use one POST to the documented buy path. The key is not shown.</p> : null}
-                {row.baseUrl.includes("rakibsocials.com") ? <RakibMonitor report={rakib.find((item) => item.id === row.id)} /> : null}
+                {row.baseUrl.includes("rakibsocials.com") ? <RakibMonitor report={rakib.find((item) => item.id === row.id)} onRestore={load} /> : null}
               </div>
               <div className="flex flex-wrap gap-2">
                 <Button tone="soft" busy={busy === row.id + "test"} onClick={() => void act(row.id, "test")}>Test connection</Button>
@@ -277,9 +277,30 @@ function ProviderLogo({ src }: { src: string }) {
   return <img src={url} alt="" className="size-12 rounded-lg object-contain" onError={() => setFailed(url)} />;
 }
 
-function RakibMonitor({ report }: { report?: RakibReport }) {
+function RakibMonitor({ report, onRestore }: { report?: RakibReport; onRestore?: () => void }) {
+  const [busy, setBusy] = useState(false);
   if (!report) return null;
+  const orderRef = (value: string) => (/^\d+$/.test(value) ? value : "");
   const line = (label: string, value: string) => value ? <p className="text-xs text-muted">{label}: {value}</p> : null;
+  const restore = async () => {
+    setBusy(true);
+    try {
+      const res = await recoverRakibPurchases({ data: {} });
+      const restored = Number(res.restored) || 0;
+      const missing = Number(res.missing) || 0;
+      const parts = [
+        restored ? `Restored ${restored} saved ${restored === 1 ? "delivery" : "deliveries"}.` : "No saved delivery was waiting.",
+        missing ? `${missing} still need manual review because the account details were not saved.` : "",
+        "Nothing was bought again.",
+      ].filter(Boolean);
+      toast.success(parts.join(" "));
+      onRestore?.();
+    } catch {
+      toast.error("Could not restore saved deliveries.");
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <div className="mt-2 space-y-1 rounded-lg bg-paper px-3 py-2">
       <p className="text-xs font-extrabold">Purchase monitor</p>
@@ -287,11 +308,12 @@ function RakibMonitor({ report }: { report?: RakibReport }) {
       {line("Catalogue", report.connected ? `Connected · ${report.catalogueStatus}` : (report.catalogueStatus || "Not checked yet"))}
       {line("Last import", report.lastCatalogueAt ? `${report.lastImported} products · ${report.lastCatalogueAt}` : `${report.lastImported} products`)}
       {report.catalogueError ? <p className="text-xs text-danger">{report.catalogueError}</p> : null}
-      {line("Last successful purchase", report.lastSuccess ? `${report.lastSuccess.at} · order ${report.lastSuccess.providerOrderId || report.lastSuccess.orderId}` : "None yet")}
+      {line("Last successful purchase", report.lastSuccess ? `${report.lastSuccess.at} · order ${orderRef(report.lastSuccess.providerOrderId) || report.lastSuccess.orderId}` : "None yet")}
       {line("Last failed purchase", report.lastFailed ? `${report.lastFailed.at}${report.lastFailed.http ? ` · HTTP ${report.lastFailed.http}` : ""} · ${report.lastFailed.note}` : "None yet")}
       {report.attempts.filter((item) => item.status === "needs_review" || item.status === "needs_reconcile").map((item) => (
-        <p key={item.at + item.providerOrderId} className="text-xs text-muted">Reconciliation {item.status}{item.providerOrderId ? ` · provider order ${item.providerOrderId}` : ""}{item.http ? ` · HTTP ${item.http}` : ""} · {item.note}{item.held ? " Automatic recovery will not buy this again." : ""}</p>
+        <p key={item.at + item.status} className="text-xs text-muted">Reconciliation {item.status}{orderRef(item.providerOrderId) ? ` · provider order ${orderRef(item.providerOrderId)}` : ""}{item.http ? ` · HTTP ${item.http}` : ""} · {item.note}{item.held ? " Saved account details can be restored without buying again." : ""}</p>
       ))}
+      <Button tone="soft" busy={busy} onClick={() => void restore()}>Restore saved deliveries</Button>
     </div>
   );
 }

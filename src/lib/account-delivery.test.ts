@@ -45,6 +45,11 @@ test("customer views keep an unsplit credential line and format hints drop admin
   assert.equal(customerAccounts(raw)[0]?.fields[0]?.label, "Account details");
   assert.equal(customerAccounts(raw)[0]?.fields[0]?.value, "ada:secret:extra");
   assert.equal(customerAccounts(parseAccountDelivery("<html>nope</html>", "")).length, 0);
+  const brace = customerAccounts(parseAccountDelivery("{user:ada,pass:secret}", ""));
+  assert.equal(brace[0]?.fields[0]?.label, "Account details");
+  assert.match(brace[0]?.fields[0]?.value || "", /user:ada/);
+  assert.equal(customerAccounts(parseAccountDelivery("<!doctype html>", "")).length, 0);
+  assert.equal(customerAccounts(parseAccountDelivery("Error stack trace at Module.load", "")).length, 0);
   const labelled = parseAccountDelivery("ada:secret", "Account format: Username : Password");
   assert.equal(customerAccounts(labelled)[0]?.fields[1]?.value, "secret");
   const hint = "USA Facebook accounts\nAccount format:\nFacebook Email : Facebook Password : Email Password\nOR\nUID : Facebook Password : 2FA\nStep 1: open the site\nINTERNAL NOTE do not show\nVisit https://example.test";

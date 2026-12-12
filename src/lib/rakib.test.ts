@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { interpretRakibBuy, pinsPurchaseKey, rakibAttemptDecision, rakibBuyBody, rakibFailureTrace, rakibImage, rakibKind, readRakibCategories, readRakibDelivery, readRakibProducts, RAKIB_BUSY, RAKIB_MISSING, RAKIB_RETRY, RAKIB_STOCK, RAKIB_UNAVAILABLE, RAKIB_UNCONFIRMED, summarizeRakibFailure, supplierCanAfford } from "./rakib.ts";
+import { interpretRakibBuy, pinsPurchaseKey, rakibAttemptDecision, rakibBuyBody, rakibFailureTrace, rakibImage, rakibKind, readRakibCategories, readRakibDelivery, readRakibProducts, RAKIB_BUSY, RAKIB_MISSING, RAKIB_ORDER_HELD, RAKIB_RETRY, RAKIB_STOCK, RAKIB_UNAVAILABLE, RAKIB_UNCONFIRMED, RAKIB_UNSAVED, RAKIB_WALLET_HELD, summarizeRakibFailure, supplierCanAfford } from "./rakib.ts";
 
 // These fixtures are mocked. They are not a live RakibSocials response, and no purchase was sent.
 
@@ -228,9 +228,55 @@ test("an open Rakib attempt does not block a different purchase", () => {
   assert.equal(rakibAttemptDecision(stale, now), "send");
   assert.equal(pinsPurchaseKey(RAKIB_UNCONFIRMED), false);
   assert.equal(pinsPurchaseKey(RAKIB_RETRY), false);
+  assert.equal(pinsPurchaseKey(RAKIB_WALLET_HELD), false);
+  assert.equal(pinsPurchaseKey(RAKIB_ORDER_HELD), false);
+  assert.equal(pinsPurchaseKey(RAKIB_UNSAVED), true);
+  assert.equal(RAKIB_WALLET_HELD.includes("balance"), false);
+  assert.equal(RAKIB_ORDER_HELD.includes("balance"), false);
   assert.equal(pinsPurchaseKey("This purchase is already processing."), true);
   assert.match(RAKIB_UNCONFIRMED, /not charged/i);
   assert.match(RAKIB_RETRY, /not sent again/i);
+});
+
+test("nested keys, several accounts, and a JSON string are still the delivered product", () => {
+  const nestedOrder = interpretRakibBuy(200, {
+    order: { order_id: 61, quantity: 1, charge: "1500.00", product: "PIA VPN", keys: { username: "ada", password: "secret-value" } },
+  });
+  assert.equal(nestedOrder.ok, true);
+  if (!nestedOrder.ok) return;
+  assert.equal(nestedOrder.orderId, "61");
+  assert.equal(nestedOrder.delivery.includes("Username : ada"), true);
+  assert.equal(nestedOrder.delivery.includes("Password : secret-value"), true);
+  assert.equal(nestedOrder.delivery.includes("1500"), false);
+  const many = interpretRakibBuy(200, {
+    order_id: 50,
+    quantity: 2,
+    charge: "3000",
+    product: "TextPlus",
+    data: [
+      { keys: { email: "a@mail.com", password: "alpha" } },
+      { keys: { email: "b@mail.com", password: "beta" } },
+    ],
+  });
+  assert.equal(many.ok, true);
+  if (!many.ok) return;
+  assert.equal(many.quantity, 2);
+  assert.equal(many.delivery.includes("Email : a@mail.com"), true);
+  assert.equal(many.delivery.includes("Email : b@mail.com"), true);
+  assert.equal(many.delivery.includes("3000"), false);
+  assert.equal(many.delivery.includes("TextPlus"), false);
+  const asString = interpretRakibBuy(201, {
+    order_id: "62",
+    quantity: 1,
+    charge: "900",
+    keys: JSON.stringify([{ email: "ada@mail.com", password: "secret-value" }]),
+  });
+  assert.equal(asString.ok, true);
+  if (!asString.ok) return;
+  assert.equal(asString.delivery.includes("Email : ada@mail.com"), true);
+  assert.equal(asString.delivery.includes("Password : secret-value"), true);
+  assert.equal(readRakibDelivery({ order_id: 70, keys: [] }), "");
+  assert.equal(readRakibDelivery({ data: [{ keys: [] }, { order_id: 71 }] }), "");
 });
 
 test("catalogue reads stay on GET and purchases are not sent there", () => {
