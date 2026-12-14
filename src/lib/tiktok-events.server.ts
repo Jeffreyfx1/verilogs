@@ -157,14 +157,14 @@ export function classifyTikTokAuth(input: { code: string; detail: string; config
     return {
       state: "failed" as const,
       code: code || "40105",
-      detail: "TikTok rejected this access token. It is incorrect or has been revoked. In Events Manager open pixel DC7C2RJC77UEMI1PSVN0, generate a new access token, and set TIKTOK_ACCESS_TOKEN on Render with no quotes and no Bearer prefix. Then restart the service.",
+      detail: `TikTok rejected this access token. It is incorrect or has been revoked. In Events Manager open pixel ${tiktokPixelId()}, generate a new access token, and set TIKTOK_ACCESS_TOKEN on Render with no quotes and no Bearer prefix. Then restart the service.`,
     };
   }
   if (/pixel/i.test(detail) && /invalid|mismatch|permission|denied|not exist/i.test(detail)) {
     return {
       state: "failed" as const,
       code,
-      detail: "TikTok rejected pixel DC7C2RJC77UEMI1PSVN0 for this token. Generate the token from that pixel.",
+      detail: `TikTok rejected pixel ${tiktokPixelId()} for this token. Generate the token from that pixel.`,
     };
   }
   if (code === "0" || code.startsWith("400") || /missing|required|length must|empty/i.test(detail)) {

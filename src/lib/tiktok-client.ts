@@ -37,6 +37,7 @@ declare global {
     TiktokAnalyticsObject?: string;
     ttq?: Ttq;
     __verilogsTikTok?: TikTokRuntime;
+    __vlTikTokBase?: string;
   }
 }
 
@@ -94,6 +95,24 @@ function tooSoon(key: string, ms = 2000) {
   return false;
 }
 
+function watchTikTokScript(pixelId: string) {
+  const node = document.querySelector(`script[src*="sdkid=${pixelId}"]`);
+  if (!(node instanceof HTMLScriptElement)) return;
+  const ok = () => {
+    const live = runtime(pixelId);
+    live.stubInstalled = true;
+    live.scriptLoaded = true;
+    live.scriptError = "";
+  };
+  const bad = () => {
+    const live = runtime(pixelId);
+    live.scriptLoaded = false;
+    live.scriptError = "events.js failed to load";
+  };
+  node.addEventListener("load", ok);
+  node.addEventListener("error", bad);
+}
+
 function installTikTok() {
   if (typeof window === "undefined" || installing) return;
   const pixelId = tiktokPixelId();
@@ -101,6 +120,7 @@ function installTikTok() {
   if (!pixelId) return;
   if (window.ttq?._i?.[pixelId]) {
     state.stubInstalled = true;
+    watchTikTokScript(pixelId);
     return;
   }
   if (document.getElementById("verilogs-tiktok-pixel")) {
@@ -194,14 +214,15 @@ function logSoft(eventName: string, contentId: string, value: number, query = ""
 export function tiktokPage(path: string) {
   const clean = String(path || "").split("?")[0];
   if (!clean || clean === lastPage) return;
-  lastPage = clean;
   installTikTok();
   const state = runtime();
+  const baseAlreadyPaged = !lastPage && window.__vlTikTokBase === state.pixelId;
+  lastPage = clean;
   if (!state.configured || !window.ttq?.page) {
     state.lastError = state.configured ? "ttq.page is not available" : "Pixel ID is not configured";
     return;
   }
-  window.ttq.page();
+  if (!baseAlreadyPaged) window.ttq.page();
   state.lastPage = clean;
   state.lastPageAt = new Date().toISOString();
   if (!state.events.includes("PageView")) state.events = [...state.events, "PageView"];

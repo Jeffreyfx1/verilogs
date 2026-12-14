@@ -7,6 +7,7 @@ import { DeviceFrame } from "@/components/device-picker";
 import { SupportBot } from "@/components/support-bot";
 import { PwaRegister } from "@/components/pwa-register";
 import { TikTokPixel } from "@/components/tiktok-pixel";
+import { tiktokBaseSnippet } from "@/lib/tiktok";
 import { RouteProgress } from "@/components/route-progress";
 import { ServiceLoadingOverlay } from "@/components/service-nav";
 import appCss from "../styles.css?url";
@@ -44,10 +45,12 @@ function RoutedOutlet() {
 }
 
 function RootComponent() {
+  const pixel = tiktokBaseSnippet();
   return (
     <html lang="en" suppressHydrationWarning>
       <head>
         <HeadContent />
+        {pixel ? <script suppressHydrationWarning dangerouslySetInnerHTML={{ __html: pixel }} /> : null}
       </head>
       <body>
         <RouteProgress />

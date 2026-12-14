@@ -25,7 +25,7 @@ test("Events API payload matches the browser Purchase id and keeps naira", () =>
   const eventId = "purchase:ord-live";
   const externalId = hashExternalId("customer-secret-id");
   const body = buildEventsApiBody({
-    pixelId: "DC7C2RJC77UEMI1PSVN0",
+    pixelId: "DA1P8LRC77U575JECKR0",
     event: "Purchase",
     eventId,
     eventTime: 1_700_000_000,
@@ -34,7 +34,7 @@ test("Events API payload matches the browser Purchase id and keeps naira", () =>
     externalId,
   }) as { event_source: string; event_source_id: string; data: Array<Record<string, unknown>> };
   assert.equal(body.event_source, "web");
-  assert.equal(body.event_source_id, "DC7C2RJC77UEMI1PSVN0");
+  assert.equal(body.event_source_id, "DA1P8LRC77U575JECKR0");
   const event = body.data[0];
   assert.equal(event.event, "Purchase");
   assert.equal(event.event_id, eventId);
@@ -55,7 +55,7 @@ test("Events API payload matches the browser Purchase id and keeps naira", () =>
 
 test("wallet funding is a WalletDeposit, not a Purchase", () => {
   const body = buildEventsApiBody({
-    pixelId: "DC7C2RJC77UEMI1PSVN0",
+    pixelId: "DA1P8LRC77U575JECKR0",
     event: "WalletDeposit",
     eventId: "wallet:ref-1",
     eventTime: 1_700_000_100,
@@ -90,7 +90,7 @@ test("TikTok acceptance requires code 0, and transport errors can retry", async 
   assert.equal(calls, 0);
 
   const rejected = await postTikTokEvent({
-    body: { event_source: "web", event_source_id: "DC7C2RJC77UEMI1PSVN0" },
+    body: { event_source: "web", event_source_id: "DA1P8LRC77U575JECKR0" },
     token: TOKEN,
     fetchImpl: async (_url, init) => {
       calls += 1;

@@ -1,7 +1,7 @@
 /** TikTok pixel parameters. No network, no database, no customer secrets. */
 
 export const TIKTOK_PIXEL_NAME = "VERILOGS";
-export const TIKTOK_PIXEL_DEFAULT_ID = "DC7C2RJC77UEMI1PSVN0";
+export const TIKTOK_PIXEL_DEFAULT_ID = "DA1P8LRC77U575JECKR0";
 
 const RETIRED = new Set(["airtime", "smm", "cable", "electricity", "exam", "giftcard", "betting"]);
 const PURCHASE_STATUS = new Set(["waiting", "received", "completed"]);
@@ -44,6 +44,12 @@ export function tiktokPixelId(override?: string) {
   const fromEnv = override ?? readPixelEnv();
   const chosen = String(fromEnv || TIKTOK_PIXEL_DEFAULT_ID).trim().toUpperCase();
   return /^[A-Z0-9]{8,32}$/.test(chosen) ? chosen : "";
+}
+
+/** Official browser base code. One load and one initial page view. Empty when the id is not usable. */
+export function tiktokBaseSnippet(pixelId = tiktokPixelId()) {
+  if (!/^[A-Z0-9]{8,32}$/.test(pixelId)) return "";
+  return `!function(w,d,t){w.TiktokAnalyticsObject=t;var ttq=w[t]=w[t]||[];ttq.methods=["page","track","identify","instances","debug","on","off","once","ready","alias","group","enableCookie","disableCookie","holdConsent","revokeConsent","grantConsent"],ttq.setAndDefer=function(t,e){t[e]=function(){t.push([e].concat(Array.prototype.slice.call(arguments,0)))}};for(var i=0;i<ttq.methods.length;i++)ttq.setAndDefer(ttq,ttq.methods[i]);ttq.instance=function(t){for(var e=ttq._i[t]||[],n=0;n<ttq.methods.length;n++)ttq.setAndDefer(e,ttq.methods[n]);return e},ttq.load=function(e,n){if(ttq._i&&ttq._i[e]&&ttq._i[e]._u)return;var r="https://analytics.tiktok.com/i18n/pixel/events.js",o=n&&n.partner;ttq._i=ttq._i||{},ttq._i[e]=[],ttq._i[e]._u=r,ttq._t=ttq._t||{},ttq._t[e]=+new Date,ttq._o=ttq._o||{},ttq._o[e]=n||{};n=document.createElement("script");n.type="text/javascript",n.async=!0,n.src=r+"?sdkid="+e+"&lib="+t;e=document.getElementsByTagName("script")[0];e.parentNode.insertBefore(n,e)};if(!(ttq._i&&ttq._i['${pixelId}']&&ttq._i['${pixelId}']._u)){ttq.load('${pixelId}');ttq.page();}w.__vlTikTokBase='${pixelId}'}(window,document,'ttq');`;
 }
 
 function readPixelEnv() {

@@ -7,14 +7,22 @@ import {
   purchaseTrackingDecision,
   safeSearchQuery,
   searchParams,
+  tiktokBaseSnippet,
   tiktokPixelId,
   walletTrackingDecision,
 } from "@/lib/tiktok";
 
 test("TikTok pixel id falls back to the VERILOGS pixel and rejects junk", () => {
-  assert.equal(tiktokPixelId(""), "DC7C2RJC77UEMI1PSVN0");
-  assert.equal(tiktokPixelId("dc7c2rjc77uemi1psvn0"), "DC7C2RJC77UEMI1PSVN0");
+  assert.equal(tiktokPixelId(""), "DA1P8LRC77U575JECKR0");
+  assert.equal(tiktokPixelId("da1p8lrc77u575jeckr0"), "DA1P8LRC77U575JECKR0");
   assert.equal(tiktokPixelId("nope"), "");
+  const snippet = tiktokBaseSnippet();
+  assert.equal(snippet.split("ttq.load(").length - 1, 1);
+  assert.match(snippet, /ttq\.load\('DA1P8LRC77U575JECKR0'\)/);
+  assert.match(snippet, /ttq\.page\(\)/);
+  assert.match(snippet, /analytics\.tiktok\.com\/i18n\/pixel\/events\.js/);
+  assert.equal(snippet.includes("DC7C2RJC77UEMI1PSVN0"), false);
+  assert.equal(tiktokBaseSnippet("nope"), "");
 });
 
 test("search parameters drop phones, emails and secrets", () => {

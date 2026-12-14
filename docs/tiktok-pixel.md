@@ -2,11 +2,11 @@
 
 Pixel name: VERILOGS
 
-Pixel ID: `DC7C2RJC77UEMI1PSVN0`
+Pixel ID: `DA1P8LRC77U575JECKR0`
 
-Override with `VITE_TIKTOK_PIXEL_ID` if TikTok issues a replacement. The value must match `^[A-Z0-9]{8,32}$` after uppercasing. An invalid override turns the pixel off.
+`VITE_TIKTOK_PIXEL_ID` was not present in the production client bundle, so the site was still loading the previous pixel. The default is now this pixel. A build-time `VITE_TIKTOK_PIXEL_ID` still overrides it when the value matches `^[A-Z0-9]{8,32}$` after uppercasing. An invalid override turns the pixel off.
 
-The browser stub is the standard TikTok loader (`analytics.tiktok.com/i18n/pixel/events.js`). It is installed once from the root layout. `ttq.page()` is not inside that stub. A root client component calls it once per pathname, including the first page and later TanStack client navigations. Query strings are not part of the page key, so a Paystack return does not double-count as a new page.
+The browser base code is in the root document head, so the first HTML response already contains `ttq.load` and one `ttq.page()` for the pixel above. The root client does not load a second copy of that pixel, and it does not send a second PageView for that first document. Later TanStack navigations call `ttq.page()` once per pathname. Query strings are not part of the page key, so a Paystack return does not double-count as a new page.
 
 `ttq.identify` is never called. Do not enable automatic advanced matching in Events Manager. The pixel can otherwise read email and phone fields on signup and data forms.
 
@@ -18,7 +18,7 @@ Server events use TikTok Events API 2.0.
 
 Header `Access-Token` is the raw `TIKTOK_ACCESS_TOKEN` from the server environment, read when the request is made, not from the browser bundle. Surrounding quotes and a leading `Bearer` or `Access-Token:` label are removed. A value with spaces or line breaks is not sent. `VITE_TIKTOK_ACCESS_TOKEN` is ignored so a secret is not shipped to the browser. The token is not in frontend code, GitHub, browser responses, logs, or the admin page. An optional `TIKTOK_TEST_EVENT_CODE` is sent only while that variable is set, so test events can show in Events Manager. Remove it after testing.
 
-TikTok error `40105` means the token is incorrect or revoked. Generate a new token in Events Manager for pixel `DC7C2RJC77UEMI1PSVN0` and set `TIKTOK_ACCESS_TOKEN` on Render, then restart the service. `/admin/pixel` checks that token with an empty event list. That check is not a Purchase. Authentication is verified only when TikTok accepts the token. A purchase or wallet row is accepted only when the real event returns HTTP 200 and code `0`.
+TikTok error `40105` means the token is incorrect or revoked. Generate a new token in Events Manager for pixel `DA1P8LRC77U575JECKR0` and set `TIKTOK_ACCESS_TOKEN` on Render, then restart the service. `/admin/pixel` checks that token with an empty event list. That check is not a Purchase. Authentication is verified only when TikTok accepts the token. A purchase or wallet row is accepted only when the real event returns HTTP 200 and code `0`.
 
 Purchase and WalletDeposit failures caused by a rejected token, a missing token, or a timeout can be retried from `/admin/pixel`. The retry keeps the original event id (`purchase:<orderId>` or `wallet:<reference>`). Refunded, cancelled, expired, already accepted, and validation-rejected rows are not sent again. If TikTok does not authenticate the token, nothing is retried.
 
