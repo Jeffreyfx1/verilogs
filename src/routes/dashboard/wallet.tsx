@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { Button, Field, inputClass } from "@/components/ui";
 import { naira, when } from "@/lib/money";
 import { topupQuote } from "@/lib/catalog";
-import { beginPaystack, confirmPaystack, hostStatus, pullShop, purchasePreview } from "@/lib/shop-fns";
+import { beginFlutterwave, confirmFlutterwave, confirmPaystack, hostStatus, pullShop, purchasePreview } from "@/lib/shop-fns";
 import { useStore, useUser } from "@/lib/store";
 import { trackCheckout, trackWalletDeposit } from "@/lib/tiktok-client";
 
@@ -26,26 +26,57 @@ function WalletPage() {
   const [item, setItem] = useState("");
   const [productId, setProductId] = useState("");
   const [preview, setPreview] = useState<Awaited<ReturnType<typeof purchasePreview>> | null>(null);
-  const [paystack, setPaystack] = useState<boolean | null>(null);
+  const [gatewayReady, setGatewayReady] = useState<boolean | null>(null);
+  const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const due = Math.round(Number(params.get("amount")) || 0);
     const label = params.get("item") || "";
     const id = params.get("product") || "";
-    const reference = params.get("reference") || params.get("trxref");
+    const gateway = params.get("gateway") || "";
+    const txRef = params.get("tx_ref") || "";
+    const transactionId = params.get("transaction_id") || "";
+    const reference = params.get("reference") || params.get("trxref") || "";
     if (due >= 100 && due <= 500000) {
       setCustom(String(due));
       setItem(label);
     }
     setProductId(id);
-    hostStatus().then((s) => setPaystack(s.paystack)).catch(() => setPaystack(false));
+    hostStatus().then((s) => setGatewayReady(s.flutterwave)).catch(() => setGatewayReady(false));
     if (id) {
       purchasePreview({ data: { productId: id } })
         .then((res) => setPreview(res))
         .catch(() => setPreview({ error: "Could not open checkout." }));
     }
-    if (!reference) return;
+    const flutterwaveReturn = gateway === "flutterwave" || txRef.startsWith("fw_");
+    if (!flutterwaveReturn && !reference) return;
+    const done = (message: string, tone: "ok" | "wait" | "bad") => {
+      setNotice(message);
+      if (tone === "ok") toast.success(message);
+      else if (tone === "wait") toast.message(message);
+      else toast.error(message);
+      window.history.replaceState({}, "", id ? `/dashboard/wallet?product=${encodeURIComponent(id)}` : "/dashboard/wallet");
+    };
+    if (flutterwaveReturn) {
+      confirmFlutterwave({ data: { txRef: txRef || reference, transactionId } })
+        .then(async (res) => {
+          if (res.state) adopt(res.state);
+          else if (res.credited) {
+            const fresh = await pullShop().catch(() => null);
+            if (fresh?.state) adopt(fresh.state);
+          }
+          if (res.bought && res.orderId) {
+            nav({ to: "/purchase-result/$orderId", params: { orderId: res.orderId } });
+            return;
+          }
+          if (res.phase === "credited" && !res.bought) trackWalletDeposit(res.reference || txRef || reference);
+          const tone = res.phase === "credited" ? "ok" : res.phase === "pending" || res.phase === "delayed" ? "wait" : "bad";
+          done(res.message || res.error || "Payment status updated.", tone);
+        })
+        .catch(() => done("Could not confirm the Flutterwave payment.", "bad"));
+      return;
+    }
     confirmPaystack({ data: { reference } })
       .then(async (res) => {
         if ("state" in res && res.state) adopt(res.state);
@@ -76,14 +107,14 @@ function WalletPage() {
   const pay = async () => {
     setBusy(true);
     try {
-      const res = await beginPaystack({ data: { amount: value, productId } });
-      if (res.error || !res.url) toast.error(res.error || "Paystack did not return a checkout link.");
+      const res = await beginFlutterwave({ data: { amount: value, productId } });
+      if (res.error || !res.url) toast.error(res.error || "Flutterwave did not return a checkout link.");
       else {
         trackCheckout({ id: productId || "wallet", name: item || "Wallet top up", category: "wallet", value: quote.credit, quantity: 1 });
         window.location.href = res.url;
       }
     } catch {
-      toast.error("Could not start Paystack.");
+      toast.error("Could not start Flutterwave.");
     } finally {
       setBusy(false);
     }
@@ -123,7 +154,7 @@ function WalletPage() {
             ) : (
               <Button className="mt-4 w-full" busy={busy} onClick={() => void payFromWallet()}>{busy ? "Reserving…" : `Pay ${naira(order.price)} from wallet`}</Button>
             )}
-            {paystack === false ? <p className="mt-3 text-sm text-muted">Card top-up is not available right now.</p> : null}
+            {gatewayReady === false ? <p className="mt-3 text-sm text-muted">Wallet top-up is not available right now. Flutterwave is not connected.</p> : null}
           </>
         )}
       </section>
@@ -133,7 +164,8 @@ function WalletPage() {
     <div className="grid gap-4 lg:grid-cols-2">
       <section className="rounded-card border border-line bg-card p-5 shadow-card">
         <h1 className="text-2xl font-extrabold">{item ? "Pay for this number" : "Fund wallet"}</h1>
-        <p className="mt-1 text-sm text-muted">Balance {naira(user.balance)}. Paystack adds the wallet amount after the charge succeeds. The site charge is not added to the wallet.</p>
+        <p className="mt-1 text-sm text-muted">Balance {naira(user.balance)}. Flutterwave adds the wallet amount after the charge is verified. The site charge is not added to the wallet. Older Paystack top-ups stay in this history.</p>
+        {notice ? <p className="mt-3 rounded-xl border border-line bg-paper px-3 py-2 text-sm">{notice}</p> : null}
         <div className="preset-grid mt-4 grid grid-cols-3 gap-2">
           {PRESETS.map((n) => (
             <button key={n} type="button" onClick={() => { setAmount(n); setCustom(""); }} className={`min-h-11 rounded-xl border px-2 py-3 text-sm font-semibold ${!custom && amount === n ? "border-primary bg-paper text-primary" : "border-line"}`}>
@@ -146,13 +178,14 @@ function WalletPage() {
             <input className={inputClass} inputMode="numeric" value={custom} onChange={(e) => setCustom(e.target.value.replace(/[^\d]/g, ""))} placeholder="Other amount" />
           </Field>
         </div>
-        <Button className="mt-4 w-full" busy={busy} disabled={paystack === false} onClick={() => void pay()}>
-          {busy ? "Opening Paystack…" : item ? `Pay ${naira(quote.pay)} for this number` : `Pay ${naira(quote.pay)} with Paystack`}
+        <Button className="mt-4 w-full" busy={busy} disabled={gatewayReady === false} onClick={() => void pay()}>
+          {busy ? "Opening Flutterwave…" : item ? `Pay ${naira(quote.pay)} for this number` : `Pay ${naira(quote.pay)} with Flutterwave`}
         </Button>
         {quote.fee > 0 ? <p className="mt-2 text-sm text-muted">Wallet receives {naira(quote.credit)}. Site charge {naira(quote.fee)}.</p> : null}
-        {paystack === false ? (
+        <p className="mt-2 text-sm text-muted">You pay on Flutterwave’s page. Card numbers are not entered on VeriLogs. NGN card, bank transfer and USSD appear when your Flutterwave account has them enabled.</p>
+        {gatewayReady === false ? (
           <p className="mt-3 text-sm text-muted">
-            Paystack is not available right now. Card top-up will open once it is connected.
+            Wallet top-up is not available right now. Flutterwave is not connected.
           </p>
         ) : null}
       </section>

@@ -66,6 +66,24 @@ export const hostStatus = createServerFn({ method: "GET" }).handler(async () => 
   return integrationStatus();
 });
 
+export const beginFlutterwave = createServerFn({ method: "POST" })
+  .validator((input: { amount: number; productId?: string }) => ({ amount: Number(input?.amount), productId: String(input?.productId || "") }))
+  .handler(async ({ data }) => {
+    const { startFlutterwave } = await core();
+    return startFlutterwave(data.amount, data.productId);
+  });
+
+export const confirmFlutterwave = createServerFn({ method: "POST" })
+  .validator((input: { txRef?: string; transactionId?: string }) => ({
+    txRef: String(input?.txRef || "").slice(0, 80),
+    transactionId: String(input?.transactionId || "").replace(/\D/g, "").slice(0, 20),
+  }))
+  .handler(async ({ data }) => {
+    if (!data.txRef) return { error: "Missing payment reference.", message: "Missing payment reference.", phase: "review" as const, credited: false, reference: "", amount: 0, balance: 0, currency: "NGN" as const, bought: false, orderId: "", state: null };
+    const { creditFlutterwave } = await core();
+    return creditFlutterwave(data.txRef, data.transactionId, "session");
+  });
+
 export const beginPaystack = createServerFn({ method: "POST" })
   .validator((input: { amount: number; productId?: string }) => ({ amount: Number(input?.amount), productId: String(input?.productId || "") }))
   .handler(async ({ data }) => {

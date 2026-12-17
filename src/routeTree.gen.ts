@@ -67,6 +67,7 @@ import { Route as DashboardWalletRouteImport } from './routes/dashboard/wallet'
 import { Route as PurchaseResultOrderIdRouteImport } from './routes/purchase-result.$orderId'
 import { Route as AdminComplaintsIndexRouteImport } from './routes/admin/complaints.index'
 import { Route as AdminComplaintsIdRouteImport } from './routes/admin/complaints.$id'
+import { Route as ApiFlutterwaveWebhookRouteImport } from './routes/api/flutterwave/webhook'
 import { Route as ApiGetatextWebhookRouteImport } from './routes/api/getatext/webhook'
 import { Route as ApiGoogleCallbackRouteImport } from './routes/api/google/callback'
 import { Route as ApiGoogleStartRouteImport } from './routes/api/google/start'
@@ -367,6 +368,11 @@ const AdminComplaintsIdRoute = AdminComplaintsIdRouteImport.update({
   path: '/$id',
   getParentRoute: () => AdminComplaintsRoute,
 } as any)
+const ApiFlutterwaveWebhookRoute = ApiFlutterwaveWebhookRouteImport.update({
+  id: '/api/flutterwave/webhook',
+  path: '/api/flutterwave/webhook',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiGetatextWebhookRoute = ApiGetatextWebhookRouteImport.update({
   id: '/api/getatext/webhook',
   path: '/api/getatext/webhook',
@@ -472,6 +478,7 @@ export interface FileRoutesByFullPath {
   '/admin/': typeof AdminIndexRoute
   '/dashboard/': typeof DashboardIndexRoute
   '/admin/complaints/$id': typeof AdminComplaintsIdRoute
+  '/api/flutterwave/webhook': typeof ApiFlutterwaveWebhookRoute
   '/api/getatext/webhook': typeof ApiGetatextWebhookRoute
   '/api/google/callback': typeof ApiGoogleCallbackRoute
   '/api/google/start': typeof ApiGoogleStartRoute
@@ -537,6 +544,7 @@ export interface FileRoutesByTo {
   '/admin': typeof AdminIndexRoute
   '/dashboard': typeof DashboardIndexRoute
   '/admin/complaints/$id': typeof AdminComplaintsIdRoute
+  '/api/flutterwave/webhook': typeof ApiFlutterwaveWebhookRoute
   '/api/getatext/webhook': typeof ApiGetatextWebhookRoute
   '/api/google/callback': typeof ApiGoogleCallbackRoute
   '/api/google/start': typeof ApiGoogleStartRoute
@@ -607,6 +615,7 @@ export interface FileRoutesById {
   '/admin/': typeof AdminIndexRoute
   '/dashboard/': typeof DashboardIndexRoute
   '/admin/complaints/$id': typeof AdminComplaintsIdRoute
+  '/api/flutterwave/webhook': typeof ApiFlutterwaveWebhookRoute
   '/api/getatext/webhook': typeof ApiGetatextWebhookRoute
   '/api/google/callback': typeof ApiGoogleCallbackRoute
   '/api/google/start': typeof ApiGoogleStartRoute
@@ -678,6 +687,7 @@ export interface FileRouteTypes {
     | '/admin/'
     | '/dashboard/'
     | '/admin/complaints/$id'
+    | '/api/flutterwave/webhook'
     | '/api/getatext/webhook'
     | '/api/google/callback'
     | '/api/google/start'
@@ -743,6 +753,7 @@ export interface FileRouteTypes {
     | '/admin'
     | '/dashboard'
     | '/admin/complaints/$id'
+    | '/api/flutterwave/webhook'
     | '/api/getatext/webhook'
     | '/api/google/callback'
     | '/api/google/start'
@@ -812,6 +823,7 @@ export interface FileRouteTypes {
     | '/admin/'
     | '/dashboard/'
     | '/admin/complaints/$id'
+    | '/api/flutterwave/webhook'
     | '/api/getatext/webhook'
     | '/api/google/callback'
     | '/api/google/start'
@@ -844,6 +856,7 @@ export interface RootRouteChildren {
   TermsRoute: typeof TermsRoute
   ApiClientLogRoute: typeof ApiClientLogRoute
   PurchaseResultOrderIdRoute: typeof PurchaseResultOrderIdRoute
+  ApiFlutterwaveWebhookRoute: typeof ApiFlutterwaveWebhookRoute
   ApiGetatextWebhookRoute: typeof ApiGetatextWebhookRoute
   ApiGoogleCallbackRoute: typeof ApiGoogleCallbackRoute
   ApiGoogleStartRoute: typeof ApiGoogleStartRoute
@@ -1261,6 +1274,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminComplaintsIdRouteImport
       parentRoute: typeof AdminComplaintsRoute
     }
+    '/api/flutterwave/webhook': {
+      id: '/api/flutterwave/webhook'
+      path: '/api/flutterwave/webhook'
+      fullPath: '/api/flutterwave/webhook'
+      preLoaderRoute: typeof ApiFlutterwaveWebhookRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/getatext/webhook': {
       id: '/api/getatext/webhook'
       path: '/api/getatext/webhook'
@@ -1466,6 +1486,7 @@ const rootRouteChildren: RootRouteChildren = {
   TermsRoute: TermsRoute,
   ApiClientLogRoute: ApiClientLogRoute,
   PurchaseResultOrderIdRoute: PurchaseResultOrderIdRoute,
+  ApiFlutterwaveWebhookRoute: ApiFlutterwaveWebhookRoute,
   ApiGetatextWebhookRoute: ApiGetatextWebhookRoute,
   ApiGoogleCallbackRoute: ApiGoogleCallbackRoute,
   ApiGoogleStartRoute: ApiGoogleStartRoute,

@@ -1,0 +1,85 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  FLUTTERWAVE_PAYMENTS_URL,
+  flutterwaveHashOk,
+  flutterwaveVerifyByIdUrl,
+  flutterwaveVerifyByReferenceUrl,
+  flutterwaveWebhookHttp,
+  hostedCheckoutUrl,
+  readFlutterwaveEnv,
+  readFlutterwaveWebhook,
+  readSafeTransaction,
+  sameNaira,
+} from "@/lib/flutterwave";
+
+test("sandbox accepts a test secret and rejects a live secret", () => {
+  const sandbox = readFlutterwaveEnv({ FLW_ENV: "sandbox", FLW_SECRET_KEY: "FLWSECK_TEST-sandbox", FLW_PUBLIC_KEY: "FLWPUBK_TEST-sandbox", FLW_SECRET_HASH: "hash" });
+  assert.equal(sandbox.checkoutReady, true);
+  assert.equal(sandbox.mode, "sandbox");
+  assert.equal(sandbox.secretKeyMode, "test");
+  assert.equal(sandbox.publicKeyMode, "test");
+  assert.equal(sandbox.secretHashSet, true);
+  const liveKey = readFlutterwaveEnv({ FLW_ENV: "sandbox", FLW_SECRET_KEY: "FLWSECK-live" });
+  assert.equal(liveKey.checkoutReady, false);
+  assert.match(liveKey.reason, /sandbox/);
+  assert.equal(readFlutterwaveEnv({}).checkoutReady, false);
+});
+
+test("live mode accepts a live secret and rejects a test secret", () => {
+  const live = readFlutterwaveEnv({ FLW_ENV: "live", FLW_SECRET_KEY: "FLWSECK-live", FLW_PUBLIC_KEY: "FLWPUBK-live", FLW_SECRET_HASH: "hash" });
+  assert.equal(live.checkoutReady, true);
+  assert.equal(live.secretKeyMode, "live");
+  const testKey = readFlutterwaveEnv({ FLW_ENV: "production", FLW_SECRET_KEY: "FLWSECK_TEST-sandbox" });
+  assert.equal(testKey.checkoutReady, false);
+  assert.equal(testKey.mode, "live");
+});
+
+test("webhook hash comparison is exact and does not accept a different length", () => {
+  assert.equal(flutterwaveHashOk("verilogs-hash", "verilogs-hash"), true);
+  assert.equal(flutterwaveHashOk("verilogs-hash", "verilogs-hash "), false);
+  assert.equal(flutterwaveHashOk("", "verilogs-hash"), false);
+  assert.equal(flutterwaveHashOk("short", "verilogs-hash"), false);
+});
+
+test("verify URLs are the documented Flutterwave v3 paths", () => {
+  assert.equal(FLUTTERWAVE_PAYMENTS_URL, "https://api.flutterwave.com/v3/payments");
+  assert.equal(flutterwaveVerifyByIdUrl("288200108"), "https://api.flutterwave.com/v3/transactions/288200108/verify");
+  assert.equal(flutterwaveVerifyByReferenceUrl("fw_abc123"), "https://api.flutterwave.com/v3/transactions/verify_by_reference?tx_ref=fw_abc123");
+});
+
+test("hosted checkout links must stay on checkout.flutterwave.com", () => {
+  assert.equal(hostedCheckoutUrl("https://checkout.flutterwave.com/v3/hosted/pay/abc"), "https://checkout.flutterwave.com/v3/hosted/pay/abc");
+  assert.equal(hostedCheckoutUrl("https://evil.example/pay"), "");
+  assert.equal(hostedCheckoutUrl("http://checkout.flutterwave.com/pay"), "");
+});
+
+test("naira amounts match to the kobo and card data is not kept", () => {
+  assert.equal(sameNaira(5150, 5150), true);
+  assert.equal(sameNaira("5150.00", 5150), true);
+  assert.equal(sameNaira(5149.99, 5150), false);
+  const tx = readSafeTransaction({
+    id: 42,
+    tx_ref: "fw_abc",
+    amount: 5150,
+    currency: "NGN",
+    status: "successful",
+    payment_type: "card",
+    card: { first_6digits: "553188", last_4digits: "2950", token: "secret-token" },
+    customer: { email: "Ada@Example.com" },
+  });
+  assert.equal(tx?.id, "42");
+  assert.equal(tx?.email, "ada@example.com");
+  assert.equal(JSON.stringify(tx).includes("553188"), false);
+  assert.equal(JSON.stringify(tx).includes("secret-token"), false);
+  const hook = readFlutterwaveWebhook(JSON.stringify({ event: "charge.completed", data: { id: 42, tx_ref: "fw_abc", status: "successful", card: { first_6digits: "553188" } } }));
+  assert.equal(hook?.event, "charge.completed");
+  assert.equal(JSON.stringify(hook).includes("553188"), false);
+});
+
+test("invalid webhook signatures are not acknowledged as success", () => {
+  assert.equal(flutterwaveWebhookHttp({ signatureOk: false, event: "charge.completed", phase: "credited" }), 401);
+  assert.equal(flutterwaveWebhookHttp({ signatureOk: true, event: "transfer.completed", phase: "ignored" }), 200);
+  assert.equal(flutterwaveWebhookHttp({ signatureOk: true, event: "charge.completed", phase: "pending" }), 503);
+  assert.equal(flutterwaveWebhookHttp({ signatureOk: true, event: "charge.completed", phase: "failed" }), 200);
+});

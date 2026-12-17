@@ -1,4 +1,4 @@
-import { deleteCookie, getCookie, getRequestUrl, setCookie } from "@tanstack/react-start/server";
+import { readFlutterwaveEnv } from "@/lib/flutterwave";
 import { sessionCookieOptions, sessionCookieSecure, authLogLine } from "@/lib/session-cookie";
 import { getSql } from "@/lib/db";
 import { freshData, normalizeData, quoteProduct, resolveNumberServer, serverLabel, topupQuote, withAdminLogin, type Data, type Order, type Product, type SyncReport } from "@/lib/catalog";
@@ -57,6 +57,7 @@ import {
   changePassword,
   completeGoogle,
   recordPaystackCredit,
+  recordFlutterwaveCredit,
   importServices,
   loginUser,
   mailUser,
@@ -1666,9 +1667,9 @@ async function withDepositCashback(doc: Data, userId: string, deposit: number, r
   }
 }
 
-async function finishPaidNumber(doc: Data, userId: string, productId: string, reference = "") {
+async function finishPaidNumber(doc: Data, userId: string, productId: string, reference = "", gateway: "paystack" | "flutterwave" = "paystack") {
   if (!productId) return { data: doc, bought: false, error: null as string | null, orderId: "" };
-  const bought = await completePurchase(doc, userId, productId, { idempotencyKey: reference ? `paystack:${reference}` : "" });
+  const bought = await completePurchase(doc, userId, productId, { idempotencyKey: reference ? `${gateway}:${reference}` : "" });
   if (bought.error) return { data: doc, bought: false, error: `Payment is in your wallet. ${bought.error}`, orderId: "" };
   return { data: bought.data, bought: true, error: null, orderId: bought.orderId || "" };
 }
@@ -1862,7 +1863,10 @@ export async function adminReconcileDeposit(reference: string, mode: "check" | "
   const admin = await adminContext();
   if (!admin) return { error: "Only an admin can do that.", status: "" };
   const clean = String(reference || "").trim();
-  if (!clean) return { error: "Enter the Paystack reference.", status: "" };
+  if (!clean) return { error: "Enter the payment reference.", status: "" };
+  const { depositProvider } = await import("@/lib/flutterwave.server");
+  const provider = clean.startsWith("fw_") ? "flutterwave" : await depositProvider(clean);
+  if (provider === "flutterwave") return adminReconcileFlutterwave(admin.userId, clean, mode, reason);
   const why = reason.trim().slice(0, 180);
   if ((mode === "credit" || mode === "manual") && why.length < 8) return { error: "Write why this correction is being made.", status: "" };
   const { verifyPaystack, logDepositAction } = await import("@/lib/paystack-deposit.server");
@@ -1884,9 +1888,17 @@ export async function adminRecheckDeposits() {
   const admin = await adminContext();
   if (!admin) return { error: "Only an admin can do that.", checked: 0, credited: 0, held: 0 };
   const { recoverUncreditedDeposits, logDepositAction, verifyPaystack } = await import("@/lib/paystack-deposit.server");
-  const result = await recoverUncreditedDeposits(verifyPaystack);
-  await logDepositAction(admin.userId, "open-deposits", `recheck ${result.checked} credited ${result.credited} held ${result.held}`, "paystack.recover");
-  return { error: null as string | null, checked: result.checked, credited: result.credited, held: result.held };
+  const { recoverFlutterwaveDeposits } = await import("@/lib/flutterwave.server");
+  const paystack = await recoverUncreditedDeposits(verifyPaystack);
+  const flutterwave = await recoverFlutterwaveDeposits();
+  await logDepositAction(admin.userId, "open-deposits", `recheck ${paystack.checked} credited ${paystack.credited} held ${paystack.held}`, "paystack.recover");
+  await logDepositAction(admin.userId, "open-deposits", `recheck ${flutterwave.checked} credited ${flutterwave.credited} held ${flutterwave.held}`, "flutterwave.recover");
+  return {
+    error: null as string | null,
+    checked: paystack.checked + flutterwave.checked,
+    credited: paystack.credited + flutterwave.credited,
+    held: paystack.held + flutterwave.held,
+  };
 }
 
 export async function creditFromWebhook(raw: string, signature: string | null) {
@@ -2003,9 +2015,157 @@ export async function startPaystack(amount: number, productId = "") {
   return { url: body.data.authorization_url, reference };
 }
 
+async function rememberFlutterwaveCredit(settled: { status: string; userId: string; amount: number; applied: boolean; balance: number; productId: string; reference: string; message: string }) {
+  if (!settled.userId) return { error: settled.message, bought: false, orderId: "", state: null as Data | null, settled };
+  return locked(async () => {
+    const doc = await loadLight();
+    const recorded = recordFlutterwaveCredit(doc, {
+      userId: settled.userId,
+      amount: settled.amount,
+      reference: settled.reference,
+      balance: settled.balance,
+      applied: settled.applied,
+      ensureHistory: settled.status === "credited",
+    });
+    let funded = recorded.data;
+    const session = await readSession();
+    if (session.userId && settled.userId && session.userId !== settled.userId) {
+      await saveDoc(funded);
+      return { error: "This payment belongs to another account.", bought: false, orderId: "", state: projectShop(funded, session.userId, session.draft), settled };
+    }
+    if (settled.applied) funded = await withDepositCashback(funded, settled.userId, settled.amount, settled.reference);
+    const finished = settled.applied
+      ? await finishPaidNumber(funded, settled.userId, settled.productId, settled.reference, "flutterwave")
+      : { data: funded, bought: false, error: null as string | null, orderId: "" };
+    await saveDoc(finished.data);
+    if (settled.applied && "mail" in recorded) await sendMail(recorded.mail);
+    return {
+      error: finished.error,
+      bought: finished.bought,
+      orderId: finished.orderId,
+      state: projectShop(finished.data, session.userId, session.draft),
+      settled,
+    };
+  });
+}
+
+export async function startFlutterwave(amount: number, productId = "") {
+  const n = Math.round(amount);
+  if (n < 100 || n > 500000) return { error: "Amount must be between ₦100 and ₦500,000.", url: "", reference: "" };
+  const session = await readSession();
+  if (!session.userId) return { error: "Sign in first.", url: "", reference: "" };
+  const doc = await loadLight();
+  const user = doc.users.find((item) => item.id === session.userId);
+  if (!user) return { error: "Sign in first.", url: "", reference: "" };
+  if (!user.email) return { error: "Add an email to your account before paying with Flutterwave.", url: "", reference: "" };
+  const quote = topupQuote(n, doc.settings);
+  if (quote.pay > 2000000) return { error: "That top up plus the site charge is too large.", url: "", reference: "" };
+  const origin = (process.env.APP_URL || getRequestUrl().origin).replace(/\/$/, "");
+  const params = new URLSearchParams({ gateway: "flutterwave" });
+  if (productId) params.set("product", productId);
+  const { createFlutterwaveCheckout } = await import("@/lib/flutterwave.server");
+  return createFlutterwaveCheckout({
+    userId: user.id,
+    email: user.email,
+    name: user.name || "",
+    phone: user.phone || "",
+    credit: quote.credit,
+    charge: quote.pay,
+    productId,
+    redirectUrl: `${origin}/dashboard/wallet?${params}`,
+  });
+}
+
+export async function creditFlutterwave(txRef: string, transactionId = "", expectedUserId?: string | null) {
+  let expect = expectedUserId;
+  if (expectedUserId === "session") {
+    const session = await readSession();
+    expect = session.userId || null;
+  }
+  const { verifyAndSettleFlutterwave } = await import("@/lib/flutterwave.server");
+  const settled = await verifyAndSettleFlutterwave({ txRef, transactionId });
+  if (expect && settled.userId && expect !== settled.userId) {
+    return { error: "This payment belongs to another account.", message: "This payment belongs to another account.", phase: settled.phase, credited: false, reference: settled.reference, amount: 0, balance: 0, currency: "NGN" as const, bought: false, orderId: "", state: null as Data | null };
+  }
+  const applied = settled.status === "credited"
+    ? await rememberFlutterwaveCredit(settled)
+    : { error: null as string | null, bought: false, orderId: "", state: null as Data | null, settled };
+  if (settled.applied) {
+    try {
+      const { reportSettledPaystack } = await import("@/lib/tiktok-log.server");
+      await reportSettledPaystack(settled.reference);
+    } catch (err) {
+      console.error("TikTok event skipped", err instanceof Error ? err.name : "failed");
+    }
+  }
+  return {
+    error: applied.error && settled.phase !== "credited" ? applied.error : settled.phase === "credited" ? "" : settled.message,
+    message: settled.phase === "credited" ? settled.message : settled.message,
+    phase: settled.phase,
+    credited: settled.status === "credited",
+    reference: settled.reference,
+    amount: settled.amount,
+    balance: settled.balance,
+    currency: "NGN" as const,
+    bought: applied.bought,
+    orderId: applied.orderId,
+    state: expect ? applied.state : null,
+  };
+}
+
+export async function creditFlutterwaveWebhook(raw: string, hashHeader: string | null) {
+  const { acceptFlutterwaveWebhook } = await import("@/lib/flutterwave.server");
+  const settled = await acceptFlutterwaveWebhook(raw, hashHeader);
+  if (settled.phase === "credited" && settled.userId) {
+    try {
+      await rememberFlutterwaveCredit(settled);
+    } catch (err) {
+      console.error("Flutterwave history skipped", err instanceof Error ? err.name : "failed");
+    }
+    if (settled.applied) {
+      try {
+        const { reportSettledPaystack } = await import("@/lib/tiktok-log.server");
+        await reportSettledPaystack(settled.reference);
+      } catch (err) {
+        console.error("TikTok event skipped", err instanceof Error ? err.name : "failed");
+      }
+    }
+  }
+  return settled.http;
+}
+
+async function adminReconcileFlutterwave(adminId: string, reference: string, mode: "check" | "credit" | "manual", reason: string) {
+  const { logDepositAction } = await import("@/lib/paystack-deposit.server");
+  const why = reason.trim().slice(0, 180);
+  if (mode === "manual") {
+    await logDepositAction(adminId, reference, `manual refused ${why}`.trim(), "flutterwave.reconcile");
+    return { error: "A Flutterwave deposit cannot be marked paid by hand. Re-verify it with Flutterwave.", status: "needs_reconciliation" };
+  }
+  const { verifyAndSettleFlutterwave, depositProvider } = await import("@/lib/flutterwave.server");
+  const provider = await depositProvider(reference);
+  if (provider !== "flutterwave") {
+    await logDepositAction(adminId, reference, `missing ${why}`.trim(), "flutterwave.reconcile");
+    return { error: "That Flutterwave deposit was not found.", status: "" };
+  }
+  const sql = await (await import("@/lib/db")).getSql();
+  const rows = await sql.query<{ gateway_tx_id: string }>("select gateway_tx_id from shop_deposits where reference = $1", [reference]);
+  const settled = await verifyAndSettleFlutterwave({ txRef: reference, transactionId: rows[0]?.gateway_tx_id || "" });
+  if (settled.phase === "credited") await rememberFlutterwaveCredit(settled).catch(() => undefined);
+  await logDepositAction(adminId, reference, `${mode} ${settled.phase} ${why}`.trim(), "flutterwave.reconcile");
+  return { error: settled.phase === "credited" ? "" : settled.message, status: settled.status };
+}
+
 export function integrationStatus() {
+  const flutterwave = readFlutterwaveEnv();
   return {
     paystack: !!process.env.PAYSTACK_SECRET_KEY,
+    flutterwave: flutterwave.checkoutReady,
+    flutterwaveEnv: flutterwave.mode,
+    flutterwavePublicKey: flutterwave.publicKeySet,
+    flutterwaveSecretKey: flutterwave.secretKeySet,
+    flutterwaveSecretHash: flutterwave.secretHashSet,
+    flutterwavePublicMode: flutterwave.publicKeyMode,
+    flutterwaveSecretMode: flutterwave.secretKeyMode,
     resend: !!process.env.RESEND_API_KEY,
     google: !!(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET),
     ai: !!(process.env.GEMINI_API_KEY?.trim() || ((process.env.VERA_PROVIDER || "").trim().toLowerCase() === "xai" && process.env.XAI_API_KEY?.trim())),

@@ -40,6 +40,14 @@ export type DepositView = {
   updatedAt: string;
   lastVerifyAt: string;
   lastRecoverAt: string;
+  provider: string;
+  customerName: string;
+  gatewayTxId: string;
+  gatewayRef: string;
+  gatewayStatus: string;
+  paymentType: string;
+  currency: string;
+  verifiedAmount: number;
   webhookStatus: string;
   webhookAt: string;
   purchaseStatus: string;
@@ -66,6 +74,13 @@ type DepositRow = {
   updated_at: string | Date | null;
   last_verify_at?: string | Date | null;
   last_recover_at?: string | Date | null;
+  provider?: string;
+  gateway_tx_id?: string;
+  gateway_ref?: string;
+  gateway_status?: string;
+  payment_type?: string;
+  currency?: string;
+  verified_amount?: number;
 };
 
 function stamp(value: string | Date | null | undefined) {
@@ -77,8 +92,8 @@ function stamp(value: string | Date | null | undefined) {
 
 async function readAccounts() {
   const sql = await getSql();
-  return sql.query<{ id: string; email: string; role: string }>(
-    `select person->>'id' as id, coalesce(person->>'email', '') as email, coalesce(person->>'role', '') as role
+  return sql.query<{ id: string; email: string; role: string; name: string }>(
+    `select person->>'id' as id, coalesce(person->>'email', '') as email, coalesce(person->>'role', '') as role, coalesce(person->>'name', '') as name
      from shop_state, jsonb_array_elements(coalesce(doc::jsonb->'users', '[]'::jsonb)) person
      where id = 'main'`,
   );
@@ -423,8 +438,9 @@ export async function listRecoverableDepositReferences() {
   const sql = await getSql();
   const rows = await sql.query<{ reference: string }>(
     `select reference from shop_deposits
-     where status in ('awaiting', 'pending_credit')
-        or (status = 'needs_reconciliation' and manual_ref = '' and ledger_ref = '')
+     where coalesce(provider, 'paystack') <> 'flutterwave'
+       and (status in ('awaiting', 'pending_credit')
+        or (status = 'needs_reconciliation' and manual_ref = '' and ledger_ref = ''))
      order by updated_at asc
      limit 20`,
   );
@@ -486,22 +502,22 @@ export async function listDeposits() {
     sql.query<DepositRow>("select * from shop_deposits order by updated_at desc limit 80"),
     readAccounts(),
     sql.query<{ event_key: string; status: string; created_at: string }>(
-      "select event_key, status, created_at from shop_webhook_events where provider = 'paystack' order by created_at desc limit 200",
+      "select event_key, status, created_at from shop_webhook_events where provider in ('paystack', 'flutterwave') order by created_at desc limit 200",
     ),
     sql.query<{ key: string; status: string; order_id: string }>(
-      "select key, status, order_id from shop_idempotency where key like 'paystack:%' order by created_at desc limit 200",
+      "select key, status, order_id from shop_idempotency where key like 'paystack:%' or key like 'flutterwave:%' order by created_at desc limit 200",
     ),
     sql.query<{ user_id: string; balance: number }>("select user_id, balance from shop_balances"),
     sql.query<{ user_id: string; total: number }>("select user_id, coalesce(sum(amount), 0)::int as total from shop_ledger group by user_id"),
     sql.query<{ admin_id: string; target: string; created_at: string }>(
-      "select admin_id, target, created_at from shop_admin_log where action = 'paystack.reconcile' order by created_at desc limit 200",
+      "select admin_id, target, created_at from shop_admin_log where action in ('paystack.reconcile', 'flutterwave.reconcile') order by created_at desc limit 200",
     ),
   ]);
   const balanceOf = new Map(balances.map((row) => [row.user_id, Number(row.balance) || 0]));
   const ledgerOf = new Map(ledgerSums.map((row) => [row.user_id, Number(row.total) || 0]));
   return rows.map((row): DepositView => {
     const hook = hooks.find((item) => item.event_key === row.reference);
-    const purchase = purchases.find((item) => item.key === `paystack:${row.reference}`);
+    const purchase = purchases.find((item) => item.key === `paystack:${row.reference}` || item.key === `flutterwave:${row.reference}`);
     const audit = audits.find((item) => item.target === row.reference || item.target.startsWith(`${row.reference} `));
     const balance = balanceOf.get(row.user_id) || 0;
     const ledgerTotal = ledgerOf.get(row.user_id) || 0;
@@ -509,6 +525,14 @@ export async function listDeposits() {
       reference: row.reference,
       userId: row.user_id,
       email: accounts.find((item) => item.id === row.user_id)?.email || "",
+      customerName: accounts.find((item) => item.id === row.user_id)?.name || "",
+      provider: row.provider || "paystack",
+      gatewayTxId: row.gateway_tx_id || "",
+      gatewayRef: row.gateway_ref || "",
+      gatewayStatus: row.gateway_status || "",
+      paymentType: row.payment_type || "",
+      currency: row.currency || "NGN",
+      verifiedAmount: Number(row.verified_amount) || 0,
       credit: Number(row.credit) || 0,
       charge: Number(row.charge) || 0,
       status: (row.status in { awaiting: 1, pending_credit: 1, credited: 1, failed: 1, needs_reconciliation: 1 } ? row.status : "needs_reconciliation") as DepositStatus,
@@ -631,7 +655,7 @@ export async function depositExceptionSummary() {
   const sql = await getSql();
   const rows = await sql.query<{ uncredited: number; pending: number; awaiting_credit: number; linked_manual: number; failed: number }>(
     `select
-       count(*) filter (where status = 'needs_reconciliation' and paystack_status = 'success' and ledger_ref = '' and manual_ref = '')::int as uncredited,
+       count(*) filter (where status = 'needs_reconciliation' and ledger_ref = '' and manual_ref = '' and (paystack_status = 'success' or gateway_status = 'successful'))::int as uncredited,
        count(*) filter (where status = 'awaiting')::int as pending,
        count(*) filter (where status = 'pending_credit')::int as awaiting_credit,
        count(*) filter (where status = 'credited' and manual_ref <> '' and ledger_ref = '')::int as linked_manual,
@@ -643,7 +667,7 @@ export async function depositExceptionSummary() {
        count(*) filter (where status in ('rejected', 'failed'))::int as failures,
        coalesce(sum(duplicates), 0)::int as duplicates
      from shop_webhook_events
-     where provider = 'paystack'`,
+     where provider in ('paystack', 'flutterwave')`,
   );
   const mismatch = await sql.query<{ n: number }>(
     `select count(*)::int as n from shop_balances b
@@ -651,7 +675,7 @@ export async function depositExceptionSummary() {
      where b.balance <> coalesce(l.total, 0)`,
   );
   const last = await sql.query<{ target: string; created_at: string | Date }>(
-    "select target, created_at from shop_admin_log where action = 'paystack.recover' order by created_at desc limit 1",
+    "select target, created_at from shop_admin_log where action in ('paystack.recover', 'flutterwave.recover') order by created_at desc limit 1",
   );
   const row = rows[0];
   return {

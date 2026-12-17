@@ -1,0 +1,237 @@
+/** Flutterwave Standard checkout rules. No network and no database.
+ * Payments: POST https://api.flutterwave.com/v3/payments
+ * Verify by id: GET https://api.flutterwave.com/v3/transactions/{id}/verify
+ * Verify by tx_ref: GET https://api.flutterwave.com/v3/transactions/verify_by_reference?tx_ref=
+ * Auth: Authorization: Bearer <FLW_SECRET_KEY>
+ * Webhook authenticity: verif-hash header compared with FLW_SECRET_HASH.
+ */
+
+import { timingSafeEqual } from "node:crypto";
+
+export const FLUTTERWAVE_PAYMENTS_URL = "https://api.flutterwave.com/v3/payments";
+export const FLUTTERWAVE_CHECKOUT_HOST = "checkout.flutterwave.com";
+
+export const FLUTTERWAVE_UNAVAILABLE = "Wallet top-up is not available right now. Flutterwave is not connected.";
+export const FLUTTERWAVE_PENDING = "Payment is still pending. Your wallet has not been credited yet.";
+export const FLUTTERWAVE_DELAYED = "We could not confirm this payment yet. It stays pending and will be checked again. Your wallet was not credited.";
+export const FLUTTERWAVE_FAILED = "This payment did not succeed. Your wallet was not credited.";
+export const FLUTTERWAVE_CANCELLED = "Checkout was cancelled. Your wallet was not charged.";
+export const FLUTTERWAVE_CREDITED = "Flutterwave confirmed the payment and your wallet was credited.";
+export const FLUTTERWAVE_REVIEW = "This payment could not be matched to your wallet deposit. Nothing was added.";
+export const FLUTTERWAVE_CHECKOUT_FAILED = "Flutterwave could not open checkout. Your wallet was not charged.";
+
+export type FlutterwaveMode = "sandbox" | "live";
+export type KeyMode = "unset" | "test" | "live" | "unknown";
+
+export type FlutterwaveEnv = {
+  mode: FlutterwaveMode | "";
+  checkoutReady: boolean;
+  reason: string;
+  publicKeySet: boolean;
+  secretKeySet: boolean;
+  secretHashSet: boolean;
+  publicKeyMode: KeyMode;
+  secretKeyMode: KeyMode;
+};
+
+export function flutterwaveVerifyByIdUrl(id: string) {
+  return `https://api.flutterwave.com/v3/transactions/${id}/verify`;
+}
+
+export function flutterwaveVerifyByReferenceUrl(txRef: string) {
+  return `https://api.flutterwave.com/v3/transactions/verify_by_reference?tx_ref=${encodeURIComponent(txRef)}`;
+}
+
+function keyMode(value: string, kind: "secret" | "public"): KeyMode {
+  const key = value.trim();
+  if (!key) return "unset";
+  if (kind === "secret") {
+    if (key.startsWith("FLWSECK_TEST-") || key.startsWith("FLWSECK_TEST_")) return "test";
+    if (key.startsWith("FLWSECK-") || key.startsWith("FLWSECK_")) return "live";
+    return "unknown";
+  }
+  if (key.startsWith("FLWPUBK_TEST-") || key.startsWith("FLWPUBK_TEST_")) return "test";
+  if (key.startsWith("FLWPUBK-") || key.startsWith("FLWPUBK_")) return "live";
+  return "unknown";
+}
+
+export function readFlutterwaveEnv(env: NodeJS.ProcessEnv = process.env): FlutterwaveEnv {
+  const raw = String(env.FLW_ENV || "").trim().toLowerCase();
+  const mode: FlutterwaveMode | "" = raw === "sandbox" || raw === "test" ? "sandbox" : raw === "live" || raw === "production" || raw === "prod" ? "live" : "";
+  const publicKey = String(env.FLW_PUBLIC_KEY || "").trim();
+  const secret = String(env.FLW_SECRET_KEY || "").trim();
+  const hash = String(env.FLW_SECRET_HASH || "").trim();
+  const publicKeyMode = keyMode(publicKey, "public");
+  const secretKeyMode = keyMode(secret, "secret");
+  const expected = mode === "sandbox" ? "test" : mode === "live" ? "live" : "";
+  let reason = "";
+  if (!mode) reason = "Set FLW_ENV to sandbox or live.";
+  else if (!secret) reason = "FLW_SECRET_KEY is not set.";
+  else if (secretKeyMode !== expected) reason = mode === "sandbox" ? "FLW_ENV is sandbox, but the secret key is not a test key." : "FLW_ENV is live, but the secret key is a test key.";
+  else if (publicKey && publicKeyMode !== expected) reason = mode === "sandbox" ? "FLW_ENV is sandbox, but the public key is not a test key." : "FLW_ENV is live, but the public key is a test key.";
+  return {
+    mode,
+    checkoutReady: reason === "",
+    reason,
+    publicKeySet: publicKey.length > 0,
+    secretKeySet: secret.length > 0,
+    secretHashSet: hash.length > 0,
+    publicKeyMode,
+    secretKeyMode,
+  };
+}
+
+export function flutterwaveHashOk(header: string | null, secretHash: string) {
+  const left = String(header || "");
+  const right = String(secretHash || "");
+  if (!left || !right) return false;
+  const a = Buffer.from(left);
+  const b = Buffer.from(right);
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+export function hostedCheckoutUrl(link: string) {
+  try {
+    const url = new URL(link);
+    if (url.protocol !== "https:" || url.hostname !== FLUTTERWAVE_CHECKOUT_HOST) return "";
+    return url.toString();
+  } catch {
+    return "";
+  }
+}
+
+export function isFlutterwaveReference(value: string) {
+  return /^fw_[a-f0-9]{16,32}$/.test(value);
+}
+
+export function isFlutterwaveTransactionId(value: string) {
+  return /^[0-9]{1,20}$/.test(value);
+}
+
+export function nairaKobo(value: unknown) {
+  const n = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : Number.NaN;
+  if (!Number.isFinite(n)) return null;
+  return Math.round(n * 100);
+}
+
+export function sameNaira(paid: unknown, expectedNaira: number) {
+  const paidKobo = nairaKobo(paid);
+  const expected = nairaKobo(expectedNaira);
+  return paidKobo !== null && expected !== null && paidKobo === expected;
+}
+
+export type SafeFlutterwaveTx = {
+  id: string;
+  txRef: string;
+  flwRef: string;
+  status: string;
+  amount: number | null;
+  chargedAmount: number | null;
+  currency: string;
+  paymentType: string;
+  email: string;
+  metaUserId: string;
+  createdAt: string;
+};
+
+const PAYMENT_TYPES = new Set(["card", "banktransfer", "ussd", "account", "internetbanking", "nqr", "enaira", "opay", "bank"]);
+
+export function safePaymentType(value: unknown) {
+  const raw = String(value || "").toLowerCase().replace(/[^a-z]/g, "").slice(0, 24);
+  if (!raw) return "";
+  return PAYMENT_TYPES.has(raw) ? raw : "other";
+}
+
+function safeToken(value: unknown, max: number) {
+  const raw = String(value || "").trim().slice(0, max);
+  if (!raw || /^\d{12,19}$/.test(raw)) return "";
+  return /^[A-Za-z0-9_./-]{1,80}$/.test(raw) ? raw.slice(0, max) : "";
+}
+
+function metaUserId(meta: unknown) {
+  let bag: Record<string, unknown> | null = null;
+  if (typeof meta === "string") {
+    try {
+      const parsed = JSON.parse(meta) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) bag = parsed as Record<string, unknown>;
+    } catch {
+      bag = null;
+    }
+  } else if (meta && typeof meta === "object" && !Array.isArray(meta)) bag = meta as Record<string, unknown>;
+  if (!bag) return "";
+  return String(bag.user_id || bag.userId || "").trim().slice(0, 80);
+}
+
+/** Reads a verify response or webhook data object and drops card / auth fields. */
+export function readSafeTransaction(data: unknown): SafeFlutterwaveTx | null {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+  const row = data as Record<string, unknown>;
+  const id = String(row.id ?? "").trim();
+  if (!isFlutterwaveTransactionId(id)) return null;
+  const customer = row.customer && typeof row.customer === "object" ? row.customer as Record<string, unknown> : {};
+  const amount = nairaKobo(row.amount);
+  const charged = nairaKobo(row.charged_amount);
+  return {
+    id,
+    txRef: String(row.tx_ref || "").trim().slice(0, 80),
+    flwRef: safeToken(row.flw_ref, 80),
+    status: String(row.status || "").trim().toLowerCase().slice(0, 40),
+    amount: amount === null ? null : amount / 100,
+    chargedAmount: charged === null ? null : charged / 100,
+    currency: String(row.currency || "").trim().toUpperCase().slice(0, 8),
+    paymentType: safePaymentType(row.payment_type),
+    email: String(customer.email || "").trim().toLowerCase().slice(0, 180),
+    metaUserId: metaUserId(row.meta),
+    createdAt: String(row.created_at || "").trim().slice(0, 40),
+  };
+}
+
+export function readVerifyBody(body: unknown): { apiStatus: string; tx: SafeFlutterwaveTx | null; notFound: boolean } {
+  if (!body || typeof body !== "object") return { apiStatus: "", tx: null, notFound: false };
+  const root = body as { status?: unknown; message?: unknown; data?: unknown };
+  const apiStatus = String(root.status || "").trim().toLowerCase();
+  const message = String(root.message || "").toLowerCase();
+  const notFound = apiStatus === "error" && /not found|no transaction/.test(message);
+  if (apiStatus !== "success") return { apiStatus, tx: null, notFound };
+  return { apiStatus, tx: readSafeTransaction(root.data), notFound: false };
+}
+
+export type FlutterwaveWebhook = {
+  event: string;
+  id: string;
+  txRef: string;
+  status: string;
+};
+
+export function readFlutterwaveWebhook(raw: string): FlutterwaveWebhook | null {
+  try {
+    const body = JSON.parse(raw) as { event?: unknown; data?: unknown };
+    const data = body?.data && typeof body.data === "object" ? body.data as Record<string, unknown> : {};
+    return {
+      event: String(body?.event || "").trim().slice(0, 80),
+      id: String(data.id ?? "").trim(),
+      txRef: String(data.tx_ref || "").trim().slice(0, 80),
+      status: String(data.status || "").trim().toLowerCase().slice(0, 40),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function paymentPhase(status: string): "successful" | "failed" | "cancelled" | "pending" | "reversed" | "unknown" {
+  if (status === "successful") return "successful";
+  if (status === "cancelled" || status === "canceled") return "cancelled";
+  if (status === "failed" || status === "failure" || status === "void" || status === "voided") return "failed";
+  if (status === "reversed" || status === "refunded") return "reversed";
+  if (status === "pending" || status === "processing") return "pending";
+  return "unknown";
+}
+
+/** HTTP status for a webhook Flutterwave should stop retrying, or retry. */
+export function flutterwaveWebhookHttp(input: { signatureOk: boolean; event: string; phase: "credited" | "failed" | "cancelled" | "pending" | "delayed" | "review" | "ignored" }) {
+  if (!input.signatureOk) return 401;
+  if (input.event && input.event !== "charge.completed") return 200;
+  if (input.phase === "pending" || input.phase === "delayed") return 503;
+  return 200;
+}

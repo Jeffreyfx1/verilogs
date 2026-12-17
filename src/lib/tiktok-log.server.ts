@@ -359,7 +359,10 @@ export async function reportSettledPaystack(reference: string) {
 
 async function linkedPurchaseOrderId(reference: string) {
   const sql = await getSql();
-  const rows = await sql.query<{ order_id: string }>("select order_id from shop_idempotency where key = $1", [`paystack:${reference}`.slice(0, 80)]);
+  const rows = await sql.query<{ order_id: string }>(
+    "select order_id from shop_idempotency where key = $1 or key = $2",
+    [`paystack:${reference}`.slice(0, 80), `flutterwave:${reference}`.slice(0, 80)],
+  );
   return String(rows[0]?.order_id || "");
 }
 
@@ -597,7 +600,7 @@ export async function pixelDeskData() {
     events: [...TIKTOK_EVENTS],
     omitted: [
       { event: "AddToCart", reason: "Verilogs has no cart. Purchases go straight to checkout." },
-      { event: "AddPaymentInfo", reason: "Card details are entered on Paystack, not on Verilogs." },
+      { event: "AddPaymentInfo", reason: "Card details are entered on Flutterwave, not on Verilogs." },
     ],
     lastSent: null as { eventName: string; eventId: string; at: string; value: number; contentId: string } | null,
     lastServer: null as { eventName: string; eventId: string; at: string; value: number; contentId: string; apiCode: string } | null,

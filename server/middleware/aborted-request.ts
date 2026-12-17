@@ -2,6 +2,7 @@
 
 function requestClass(path: string) {
   if (path === "/api/paystack/webhook") return "paystack-webhook";
+  if (path === "/api/flutterwave/webhook") return "flutterwave-webhook";
   if (path.startsWith("/api/paystack") || path.includes("wallet")) return "wallet-or-payment";
   return "browser";
 }
