@@ -7,6 +7,9 @@ import {
   flutterwaveVerifyByReferenceUrl,
   flutterwaveWebhookHttp,
   hostedCheckoutUrl,
+  customerCanFund,
+  flutterwaveBearer,
+  normalizeFlutterwaveKey,
   readFlutterwaveEnv,
   readFlutterwaveWebhook,
   readSafeTransaction,
@@ -33,6 +36,22 @@ test("live mode accepts a live secret and rejects a test secret", () => {
   const testKey = readFlutterwaveEnv({ FLW_ENV: "production", FLW_SECRET_KEY: "FLWSECK_TEST-sandbox" });
   assert.equal(testKey.checkoutReady, false);
   assert.equal(testKey.mode, "live");
+  const quoted = readFlutterwaveEnv({ FLW_ENV: "sandbox", FLW_SECRET_KEY: '"FLWSECK_TEST-sandbox"', FLW_PUBLIC_KEY: "'FLWPUBK_TEST-sandbox'" });
+  assert.equal(quoted.checkoutReady, true);
+  assert.equal(quoted.secretKeyMode, "test");
+  assert.equal(flutterwaveBearer({ FLW_SECRET_KEY: '"FLWSECK_TEST-sandbox"' }), "FLWSECK_TEST-sandbox");
+  const pasted = readFlutterwaveEnv({ FLW_ENV: "sandbox", FLW_SECRET_KEY: "FLW_SECRET_KEY=FLWSECK_TEST-sandbox-demo-X", FLW_PUBLIC_KEY: "\u200BFLWPUBK-live" });
+  assert.equal(pasted.secretKeyMode, "test");
+  assert.equal(pasted.checkoutReady, true);
+  assert.match(pasted.publicWarning, /live key/);
+  const encryption = readFlutterwaveEnv({ FLW_ENV: "sandbox", FLW_SECRET_KEY: "FLWSECK_TESTd4e8encryptionkey" });
+  assert.equal(encryption.secretKeyMode, "unknown");
+  assert.equal(encryption.checkoutReady, false);
+  assert.match(encryption.reason, /encryption key/i);
+  assert.equal(normalizeFlutterwaveKey("Bearer FLWSECK_LIVE-abc", "secret").startsWith("FLWSECK_LIVE-"), true);
+  assert.equal(customerCanFund(quoted, "ok"), true);
+  assert.equal(customerCanFund(quoted, "rejected"), false);
+  assert.equal(customerCanFund(readFlutterwaveEnv({ FLW_ENV: "sandbox", FLW_SECRET_KEY: "FLWSECK-live" }), "ok"), false);
 });
 
 test("webhook hash comparison is exact and does not accept a different length", () => {

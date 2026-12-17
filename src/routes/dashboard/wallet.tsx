@@ -10,6 +10,7 @@ import { trackCheckout, trackWalletDeposit } from "@/lib/tiktok-client";
 
 export const Route = createFileRoute("/dashboard/wallet")({ component: WalletPage });
 
+const FUNDING_UNAVAILABLE = "Wallet funding is temporarily unavailable. Please try again later.";
 const PRESETS = [1000, 2000, 5000, 10000, 20000, 50000];
 
 function WalletPage() {
@@ -43,7 +44,7 @@ function WalletPage() {
       setItem(label);
     }
     setProductId(id);
-    hostStatus().then((s) => setGatewayReady(s.flutterwave)).catch(() => setGatewayReady(false));
+    hostStatus().then((s) => setGatewayReady(s.funding)).catch(() => setGatewayReady(false));
     if (id) {
       purchasePreview({ data: { productId: id } })
         .then((res) => setPreview(res))
@@ -154,7 +155,7 @@ function WalletPage() {
             ) : (
               <Button className="mt-4 w-full" busy={busy} onClick={() => void payFromWallet()}>{busy ? "Reserving…" : `Pay ${naira(order.price)} from wallet`}</Button>
             )}
-            {gatewayReady === false ? <p className="mt-3 text-sm text-muted">Wallet top-up is not available right now. Flutterwave is not connected.</p> : null}
+            {gatewayReady === false ? <p className="mt-3 text-sm text-muted">{FUNDING_UNAVAILABLE}</p> : null}
           </>
         )}
       </section>
@@ -178,16 +179,12 @@ function WalletPage() {
             <input className={inputClass} inputMode="numeric" value={custom} onChange={(e) => setCustom(e.target.value.replace(/[^\d]/g, ""))} placeholder="Other amount" />
           </Field>
         </div>
-        <Button className="mt-4 w-full" busy={busy} disabled={gatewayReady === false} onClick={() => void pay()}>
+        <Button className="mt-4 w-full" busy={busy} disabled={gatewayReady !== true} onClick={() => void pay()}>
           {busy ? "Opening Flutterwave…" : item ? `Pay ${naira(quote.pay)} for this number` : `Pay ${naira(quote.pay)} with Flutterwave`}
         </Button>
         {quote.fee > 0 ? <p className="mt-2 text-sm text-muted">Wallet receives {naira(quote.credit)}. Site charge {naira(quote.fee)}.</p> : null}
         <p className="mt-2 text-sm text-muted">You pay on Flutterwave’s page. Card numbers are not entered on VeriLogs. NGN card, bank transfer and USSD appear when your Flutterwave account has them enabled.</p>
-        {gatewayReady === false ? (
-          <p className="mt-3 text-sm text-muted">
-            Wallet top-up is not available right now. Flutterwave is not connected.
-          </p>
-        ) : null}
+        {gatewayReady === false ? <p className="mt-3 text-sm text-muted">{FUNDING_UNAVAILABLE}</p> : null}
       </section>
       <section className="rounded-card border border-line bg-card p-5 shadow-card">
         <h2 className="font-bold">Top up history</h2>

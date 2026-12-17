@@ -1,5 +1,5 @@
 import { deleteCookie, getCookie, getRequestUrl, setCookie } from "@tanstack/react-start/server";
-import { readFlutterwaveEnv } from "@/lib/flutterwave";
+import { customerCanFund, readFlutterwaveEnv } from "@/lib/flutterwave";
 import { sessionCookieOptions, sessionCookieSecure, authLogLine } from "@/lib/session-cookie";
 import { getSql } from "@/lib/db";
 import { freshData, normalizeData, quoteProduct, resolveNumberServer, serverLabel, topupQuote, withAdminLogin, type Data, type Order, type Product, type SyncReport } from "@/lib/catalog";
@@ -2167,21 +2167,69 @@ async function adminReconcileFlutterwave(adminId: string, reference: string, mod
   return { error: settled.phase === "credited" ? "" : settled.message, status: settled.status };
 }
 
-export function integrationStatus() {
+export async function publicIntegrationStatus() {
   const flutterwave = readFlutterwaveEnv();
+  let authState: "ok" | "rejected" | "unreachable" | "skipped" = "skipped";
+  if (flutterwave.secretKeySet) {
+    try {
+      const { probeFlutterwaveAuth } = await import("@/lib/flutterwave.server");
+      authState = (await probeFlutterwaveAuth()).state;
+    } catch (err) {
+      const name = err instanceof Error ? err.name : "Error";
+      const message = (err instanceof Error ? err.message : "failed").replace(/[\r\n]/g, " ").slice(0, 180);
+      console.error(`shop endpoint=GET /_serverFn/hostStatus status=200 name=${name} message=${message}`);
+      authState = "unreachable";
+    }
+  }
   return {
+    google: !!(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET),
+    funding: customerCanFund(flutterwave, authState),
+  };
+}
+
+export async function adminIntegrationStatus() {
+  const denied = { error: "Only an admin can view connection details." as const };
+  let userId: string | null = null;
+  try {
+    userId = (await readSession()).userId;
+  } catch (err) {
+    const name = err instanceof Error ? err.name : "Error";
+    const message = (err instanceof Error ? err.message : "failed").replace(/[\r\n]/g, " ").slice(0, 180);
+    console.error(`shop endpoint=GET /_serverFn/adminHost status=403 name=${name} message=${message}`);
+    return denied;
+  }
+  if (!userId) return denied;
+  const doc = await loadLight();
+  const me = doc.users.find((user) => user.id === userId);
+  if (me?.role !== "admin") return denied;
+  const flutterwave = readFlutterwaveEnv();
+  const { probeFlutterwaveAuth, latestFlutterwaveSignals } = await import("@/lib/flutterwave.server");
+  const auth = await probeFlutterwaveAuth();
+  const signals = await latestFlutterwaveSignals().catch(() => ({ webhook: "unset" as const, webhookAt: "", lastVerify: "" }));
+  return {
+    error: "" as const,
     paystack: !!process.env.PAYSTACK_SECRET_KEY,
-    flutterwave: flutterwave.checkoutReady,
-    flutterwaveEnv: flutterwave.mode,
-    flutterwavePublicKey: flutterwave.publicKeySet,
-    flutterwaveSecretKey: flutterwave.secretKeySet,
-    flutterwaveSecretHash: flutterwave.secretHashSet,
-    flutterwavePublicMode: flutterwave.publicKeyMode,
-    flutterwaveSecretMode: flutterwave.secretKeyMode,
     resend: !!process.env.RESEND_API_KEY,
     google: !!(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET),
     ai: !!(process.env.GEMINI_API_KEY?.trim() || ((process.env.VERA_PROVIDER || "").trim().toLowerCase() === "xai" && process.env.XAI_API_KEY?.trim())),
     appUrl: process.env.APP_URL || "",
+    flutterwave: customerCanFund(flutterwave, auth.state),
+    flutterwaveConfigured: flutterwave.checkoutReady,
+    flutterwaveEnv: flutterwave.mode,
+    flutterwaveReason: flutterwave.reason,
+    flutterwavePublicKey: flutterwave.publicKeySet,
+    flutterwavePublicMode: flutterwave.publicKeyMode,
+    flutterwavePublicNote: flutterwave.publicWarning,
+    flutterwaveSecretKey: flutterwave.secretKeySet,
+    flutterwaveSecretMode: flutterwave.secretKeyMode,
+    flutterwaveSecretHash: flutterwave.secretHashSet,
+    flutterwaveAuth: auth.state,
+    flutterwaveAuthHttp: auth.http,
+    flutterwaveAuthAt: auth.checkedAt,
+    flutterwaveWebhook: signals.webhook,
+    flutterwaveWebhookAt: signals.webhookAt,
+    flutterwaveLastVerify: signals.lastVerify,
+    encryptionKeyRequired: false as const,
   };
 }
 

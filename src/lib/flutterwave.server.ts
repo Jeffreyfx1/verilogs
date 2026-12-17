@@ -1,6 +1,8 @@
+import { createHash } from "node:crypto";
 import { getSql } from "@/lib/db";
 import { creditBalance } from "@/lib/shop-wallet.server";
 import {
+  FLUTTERWAVE_AUTH_URL,
   FLUTTERWAVE_CANCELLED,
   FLUTTERWAVE_CHECKOUT_FAILED,
   FLUTTERWAVE_CREDITED,
@@ -10,6 +12,7 @@ import {
   FLUTTERWAVE_PENDING,
   FLUTTERWAVE_REVIEW,
   FLUTTERWAVE_UNAVAILABLE,
+  flutterwaveBearer,
   flutterwaveHashOk,
   flutterwaveVerifyByIdUrl,
   flutterwaveVerifyByReferenceUrl,
@@ -17,11 +20,13 @@ import {
   hostedCheckoutUrl,
   isFlutterwaveReference,
   isFlutterwaveTransactionId,
+  normalizeFlutterwaveHash,
   paymentPhase,
   readFlutterwaveEnv,
   readFlutterwaveWebhook,
   readVerifyBody,
   sameNaira,
+  type FlutterwaveAuthState,
   type SafeFlutterwaveTx,
 } from "@/lib/flutterwave";
 import type { DepositStatus } from "@/lib/paystack-deposit";
@@ -33,6 +38,76 @@ let fetcher: Fetcher = (url, init) => fetch(url, init);
 /** Tests inject a mock. Production uses fetch. Never points at a live charge from unit tests. */
 export function setFlutterwaveFetcher(next: Fetcher | null) {
   fetcher = next || ((url, init) => fetch(url, init));
+}
+
+type AuthProbe = { state: FlutterwaveAuthState; http: number; checkedAt: string };
+let authCache: { stamp: string; at: number; result: AuthProbe } | null = null;
+
+export function clearFlutterwaveAuthCache() {
+  authCache = null;
+}
+
+/** Confirms the secret is accepted by Flutterwave. Does not create a payment. */
+export async function probeFlutterwaveAuth(): Promise<AuthProbe> {
+  const checkedAt = new Date().toISOString();
+  const secret = flutterwaveBearer();
+  if (!secret) return { state: "skipped", http: 0, checkedAt };
+  const stamp = createHash("sha256").update(secret).digest("hex").slice(0, 16);
+  if (authCache && authCache.stamp === stamp && Date.now() - authCache.at < 120000) return authCache.result;
+  let result: AuthProbe;
+  try {
+    const res = await fetcher(FLUTTERWAVE_AUTH_URL, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${secret}`, Accept: "application/json" },
+      signal: AbortSignal.timeout(8000),
+    });
+    const body = await res.json().catch(() => null) as { status?: string } | null;
+    const apiStatus = String(body?.status || "");
+    if (res.status === 200 && apiStatus === "success") result = { state: "ok", http: res.status, checkedAt };
+    else if (res.status === 401 || res.status === 403) result = { state: "rejected", http: res.status, checkedAt };
+    else result = { state: "unreachable", http: res.status, checkedAt };
+  } catch {
+    result = { state: "unreachable", http: 0, checkedAt };
+  }
+  authCache = { stamp, at: Date.now(), result };
+  if (result.state !== "ok") {
+    const cfg = readFlutterwaveEnv();
+    console.error(`flutterwave endpoint=GET /v3/transactions status=${result.http} name=auth message=${result.state} mode=${cfg.mode || "unset"} secret=${cfg.secretKeyMode}`);
+  }
+  return result;
+}
+
+export async function latestFlutterwaveSignals() {
+  const hashSet = readFlutterwaveEnv().secretHashSet;
+  const sql = await getSql();
+  let webhook: "unset" | "ready" | "rejected" | "received" = hashSet ? "ready" : "unset";
+  let webhookAt = "";
+  try {
+    const rows = await sql.query<{ status: string; created_at: string }>(
+      "select status, created_at from shop_webhook_events where provider = 'flutterwave' order by created_at desc limit 1",
+    );
+    const row = rows[0];
+    if (row) {
+      webhookAt = String(row.created_at || "").slice(0, 40);
+      webhook = row.status === "rejected" ? "rejected" : "received";
+    }
+  } catch {
+    webhook = hashSet ? "ready" : "unset";
+  }
+  let lastVerify = "";
+  try {
+    const rows = await sql.query<{ gateway_status: string; status: string; detail: string }>(
+      "select gateway_status, status, detail from shop_deposits where provider = 'flutterwave' order by updated_at desc limit 1",
+    );
+    const row = rows[0];
+    if (row) {
+      const detail = String(row.detail || "").replace(/[\r\n]/g, " ").replace(/FLWSECK[A-Za-z0-9_-]*/g, "[redacted]").slice(0, 160);
+      lastVerify = `${row.gateway_status || row.status || "unknown"}${detail ? ` — ${detail}` : ""}`;
+    }
+  } catch {
+    lastVerify = "";
+  }
+  return { webhook, webhookAt, lastVerify };
 }
 
 export type FlutterwavePhase = "credited" | "failed" | "cancelled" | "pending" | "delayed" | "review";
@@ -306,7 +381,7 @@ async function balanceOf(userId: string) {
 }
 
 async function flutterwaveGet(url: string): Promise<{ ok: true; body: unknown } | { ok: false; unavailable: boolean; notFound: boolean }> {
-  const secret = String(process.env.FLW_SECRET_KEY || "");
+  const secret = flutterwaveBearer();
   const cfg = readFlutterwaveEnv();
   if (!cfg.checkoutReady || !secret) return { ok: false, unavailable: true, notFound: false };
   let res: Response;
@@ -357,7 +432,7 @@ export async function verifyAndSettleFlutterwave(input: { txRef: string; transac
 }
 
 export async function acceptFlutterwaveWebhook(raw: string, hashHeader: string | null): Promise<FlutterwaveSettle & { event: string }> {
-  const hash = String(process.env.FLW_SECRET_HASH || "");
+  const hash = normalizeFlutterwaveHash(String(process.env.FLW_SECRET_HASH || ""));
   const signatureOk = flutterwaveHashOk(hashHeader, hash);
   if (!signatureOk) {
     try {
@@ -434,7 +509,7 @@ export async function createFlutterwaveCheckout(input: {
      values ($1, $2, $3, $4, $5, 'awaiting', 'flutterwave', 'NGN', '')`,
     [reference, input.userId, credit, charge, input.productId || ""],
   );
-  const secret = String(process.env.FLW_SECRET_KEY || "");
+  const secret = flutterwaveBearer();
   const customer: { email: string; name?: string; phonenumber?: string } = { email };
   const name = String(input.name || "").trim().slice(0, 120);
   const phone = String(input.phone || "").replace(/[^\d+]/g, "").slice(0, 16);

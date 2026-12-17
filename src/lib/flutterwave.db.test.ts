@@ -5,12 +5,15 @@ import { listDeposits, recoverUncreditedDeposits } from "@/lib/paystack-deposit.
 import {
   acceptFlutterwaveWebhook,
   createFlutterwaveCheckout,
+  clearFlutterwaveAuthCache,
+  probeFlutterwaveAuth,
   setFlutterwaveFetcher,
   settleFlutterwaveDeposit,
   verifyAndSettleFlutterwave,
   type FlutterwaveSettle,
 } from "@/lib/flutterwave.server";
 import type { SafeFlutterwaveTx } from "@/lib/flutterwave";
+import { FLUTTERWAVE_AUTH_URL } from "@/lib/flutterwave";
 
 const SECRET = "FLWSECK_TEST-sandbox-demo";
 const HASH = "verilogs-test-hash";
@@ -126,10 +129,44 @@ test("a missing Flutterwave secret fails before a deposit row is created", async
     userId: "usr_nokey", email: "ada@example.com", name: "", phone: "", credit: 2000, charge: 2000, productId: "",
     redirectUrl: "https://veri-logs.com/dashboard/wallet?gateway=flutterwave",
   });
-  assert.match(opened.error, /not connected/i);
+  assert.match(opened.error, /temporarily unavailable/i);
   assert.equal(opened.reference, "");
   const after = await (await getSql()).query<{ n: number }>("select count(*)::int as n from shop_deposits");
   assert.equal(Number(after[0]?.n), Number(before[0]?.n));
+});
+
+test("auth probe uses the documented read endpoint and does not return the secret", async () => {
+  useSandbox();
+  clearFlutterwaveAuthCache();
+  setFlutterwaveFetcher(async (url, init) => {
+    assert.equal(url, FLUTTERWAVE_AUTH_URL);
+    assert.equal(init.method, "GET");
+    assert.equal((init.headers as Record<string, string>).Authorization, `Bearer ${SECRET}`);
+    return new Response(JSON.stringify({ status: "success", message: "Transactions fetched", data: [{ id: 1, card: { token: "nope" } }] }), { status: 200 });
+  });
+  try {
+    const ok = await probeFlutterwaveAuth();
+    assert.equal(ok.state, "ok");
+    assert.equal(JSON.stringify(ok).includes(SECRET), false);
+    assert.equal(JSON.stringify(ok).includes("nope"), false);
+  } finally {
+    setFlutterwaveFetcher(null);
+    clearFlutterwaveAuthCache();
+  }
+  process.env.FLW_SECRET_KEY = `"${SECRET}"`;
+  setFlutterwaveFetcher(async (url, init) => {
+    assert.equal((init.headers as Record<string, string>).Authorization, `Bearer ${SECRET}`);
+    assert.equal(url, FLUTTERWAVE_AUTH_URL);
+    return new Response(JSON.stringify({ status: "error", message: "Invalid authorization key" }), { status: 401 });
+  });
+  try {
+    const bad = await probeFlutterwaveAuth();
+    assert.equal(bad.state, "rejected");
+    assert.equal(bad.http, 401);
+  } finally {
+    setFlutterwaveFetcher(null);
+    clearFlutterwaveAuthCache();
+  }
 });
 
 test("mocked successful verification credits the wallet amount once, not the site charge", async () => {

@@ -78,8 +78,13 @@ export const shopAct = createServerFn({ method: "POST" })
   });
 
 export const hostStatus = createServerFn({ method: "GET" }).handler(async () => {
-  const { integrationStatus } = await core();
-  return integrationStatus();
+  const { publicIntegrationStatus } = await core();
+  return publicIntegrationStatus();
+});
+
+export const adminHostStatus = createServerFn({ method: "GET" }).handler(async () => {
+  const { adminIntegrationStatus } = await core();
+  return adminIntegrationStatus();
 });
 
 export const beginFlutterwave = createServerFn({ method: "POST" })

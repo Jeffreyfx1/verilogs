@@ -9,9 +9,10 @@
 import { timingSafeEqual } from "node:crypto";
 
 export const FLUTTERWAVE_PAYMENTS_URL = "https://api.flutterwave.com/v3/payments";
+export const FLUTTERWAVE_AUTH_URL = "https://api.flutterwave.com/v3/transactions?from=2020-01-01&to=2020-01-02&page=1";
 export const FLUTTERWAVE_CHECKOUT_HOST = "checkout.flutterwave.com";
 
-export const FLUTTERWAVE_UNAVAILABLE = "Wallet top-up is not available right now. Flutterwave is not connected.";
+export const FLUTTERWAVE_UNAVAILABLE = "Wallet funding is temporarily unavailable. Please try again later.";
 export const FLUTTERWAVE_PENDING = "Payment is still pending. Your wallet has not been credited yet.";
 export const FLUTTERWAVE_DELAYED = "We could not confirm this payment yet. It stays pending and will be checked again. Your wallet was not credited.";
 export const FLUTTERWAVE_FAILED = "This payment did not succeed. Your wallet was not credited.";
@@ -27,6 +28,7 @@ export type FlutterwaveEnv = {
   mode: FlutterwaveMode | "";
   checkoutReady: boolean;
   reason: string;
+  publicWarning: string;
   publicKeySet: boolean;
   secretKeySet: boolean;
   secretHashSet: boolean;
@@ -34,12 +36,30 @@ export type FlutterwaveEnv = {
   secretKeyMode: KeyMode;
 };
 
-export function flutterwaveVerifyByIdUrl(id: string) {
-  return `https://api.flutterwave.com/v3/transactions/${id}/verify`;
+const SECRET_TOKEN = /FLWSECK(?:_TEST|_LIVE)?-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)?/;
+const PUBLIC_TOKEN = /FLWPUBK(?:_TEST|_LIVE)?-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)?/;
+
+/** Drops wrapping quotes, a copied "KEY=..." line, and invisible characters. Does not invent a key. */
+export function normalizeFlutterwaveKey(value: string, kind: "secret" | "public"): string {
+  let key = String(value || "").replace(/[\u200B-\u200D\u2060\uFEFF]/g, "").trim();
+  if ((key.startsWith('"') && key.endsWith('"')) || (key.startsWith("'") && key.endsWith("'"))) key = key.slice(1, -1).trim();
+  key = key.replace(/^Bearer\s+/i, "").trim();
+  const assigned = key.match(/^(?:FLW_(?:SECRET|PUBLIC)_KEY|FLUTTERWAVE_(?:SECRET|PUBLIC)_KEY)\s*=\s*(.+)$/i);
+  if (assigned) key = assigned[1].trim().replace(/^["']|["']$/g, "");
+  const prefix = kind === "secret" ? "FLWSECK" : "FLWPUBK";
+  if (key.startsWith(prefix)) return key;
+  const token = key.match(kind === "secret" ? SECRET_TOKEN : PUBLIC_TOKEN);
+  return token ? token[0] : key;
 }
 
-export function flutterwaveVerifyByReferenceUrl(txRef: string) {
-  return `https://api.flutterwave.com/v3/transactions/verify_by_reference?tx_ref=${encodeURIComponent(txRef)}`;
+export function normalizeFlutterwaveHash(value: string): string {
+  let hash = String(value || "").replace(/[\u200B-\u200D\u2060\uFEFF]/g, "").trim();
+  if ((hash.startsWith('"') && hash.endsWith('"')) || (hash.startsWith("'") && hash.endsWith("'"))) hash = hash.slice(1, -1).trim();
+  return hash;
+}
+
+export function flutterwaveBearer(env: NodeJS.ProcessEnv = process.env): string {
+  return normalizeFlutterwaveKey(String(env.FLW_SECRET_KEY || ""), "secret");
 }
 
 function keyMode(value: string, kind: "secret" | "public"): KeyMode {
@@ -47,38 +67,57 @@ function keyMode(value: string, kind: "secret" | "public"): KeyMode {
   if (!key) return "unset";
   if (kind === "secret") {
     if (key.startsWith("FLWSECK_TEST-") || key.startsWith("FLWSECK_TEST_")) return "test";
-    if (key.startsWith("FLWSECK-") || key.startsWith("FLWSECK_")) return "live";
+    if (key.startsWith("FLWSECK_LIVE-") || key.startsWith("FLWSECK_LIVE_") || key.startsWith("FLWSECK-")) return "live";
     return "unknown";
   }
   if (key.startsWith("FLWPUBK_TEST-") || key.startsWith("FLWPUBK_TEST_")) return "test";
-  if (key.startsWith("FLWPUBK-") || key.startsWith("FLWPUBK_")) return "live";
+  if (key.startsWith("FLWPUBK_LIVE-") || key.startsWith("FLWPUBK_LIVE_") || key.startsWith("FLWPUBK-")) return "live";
   return "unknown";
 }
 
 export function readFlutterwaveEnv(env: NodeJS.ProcessEnv = process.env): FlutterwaveEnv {
   const raw = String(env.FLW_ENV || "").trim().toLowerCase();
   const mode: FlutterwaveMode | "" = raw === "sandbox" || raw === "test" ? "sandbox" : raw === "live" || raw === "production" || raw === "prod" ? "live" : "";
-  const publicKey = String(env.FLW_PUBLIC_KEY || "").trim();
-  const secret = String(env.FLW_SECRET_KEY || "").trim();
-  const hash = String(env.FLW_SECRET_HASH || "").trim();
+  const publicKey = normalizeFlutterwaveKey(String(env.FLW_PUBLIC_KEY || ""), "public");
+  const secret = normalizeFlutterwaveKey(String(env.FLW_SECRET_KEY || ""), "secret");
+  const hash = normalizeFlutterwaveHash(String(env.FLW_SECRET_HASH || ""));
   const publicKeyMode = keyMode(publicKey, "public");
   const secretKeyMode = keyMode(secret, "secret");
   const expected = mode === "sandbox" ? "test" : mode === "live" ? "live" : "";
   let reason = "";
-  if (!mode) reason = "Set FLW_ENV to sandbox or live.";
+  if (!mode) reason = "FLW_ENV must be sandbox or live.";
   else if (!secret) reason = "FLW_SECRET_KEY is not set.";
-  else if (secretKeyMode !== expected) reason = mode === "sandbox" ? "FLW_ENV is sandbox, but the secret key is not a test key." : "FLW_ENV is live, but the secret key is a test key.";
-  else if (publicKey && publicKeyMode !== expected) reason = mode === "sandbox" ? "FLW_ENV is sandbox, but the public key is not a test key." : "FLW_ENV is live, but the public key is a test key.";
+  else if (secretKeyMode === "unknown") reason = "FLW_SECRET_KEY is set, but it is not a Flutterwave test or live secret. Hosted checkout does not use the encryption key.";
+  else if (secretKeyMode !== expected) reason = mode === "sandbox" ? "FLW_ENV is sandbox, but the secret key is a live key." : "FLW_ENV is live, but the secret key is a test key.";
+  let publicWarning = "";
+  if (publicKey && expected && publicKeyMode === "unknown") publicWarning = "FLW_PUBLIC_KEY is set, but it is not a Flutterwave public key. Hosted checkout does not send it to the browser.";
+  else if (publicKey && expected && publicKeyMode !== expected) publicWarning = mode === "sandbox" ? "FLW_PUBLIC_KEY is a live key while FLW_ENV is sandbox. Hosted checkout does not use it." : "FLW_PUBLIC_KEY is a test key while FLW_ENV is live. Hosted checkout does not use it.";
   return {
     mode,
     checkoutReady: reason === "",
     reason,
+    publicWarning,
     publicKeySet: publicKey.length > 0,
     secretKeySet: secret.length > 0,
     secretHashSet: hash.length > 0,
     publicKeyMode,
     secretKeyMode,
   };
+}
+
+export type FlutterwaveAuthState = "ok" | "rejected" | "unreachable" | "skipped";
+
+/** The pay button is on only when the secret matches the mode and Flutterwave accepted it. */
+export function customerCanFund(env: FlutterwaveEnv, authState: FlutterwaveAuthState) {
+  return env.checkoutReady && authState === "ok";
+}
+
+export function flutterwaveVerifyByIdUrl(id: string) {
+  return `https://api.flutterwave.com/v3/transactions/${id}/verify`;
+}
+
+export function flutterwaveVerifyByReferenceUrl(txRef: string) {
+  return `https://api.flutterwave.com/v3/transactions/verify_by_reference?tx_ref=${encodeURIComponent(txRef)}`;
 }
 
 export function flutterwaveHashOk(header: string | null, secretHash: string) {
