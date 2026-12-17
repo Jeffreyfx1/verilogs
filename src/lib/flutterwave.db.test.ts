@@ -121,6 +121,36 @@ test("mocked rejected initialization does not credit and does not return a link"
   }
 });
 
+test("sandbox does not send a live secret to Flutterwave", async () => {
+  process.env.FLW_ENV = "sandbox";
+  process.env.FLW_SECRET_KEY = "FLWSECK-live-key";
+  process.env.FLW_PUBLIC_KEY = "not-a-public-key";
+  process.env.FLW_SECRET_HASH = HASH;
+  clearFlutterwaveAuthCache();
+  let called = 0;
+  setFlutterwaveFetcher(async () => {
+    called += 1;
+    return new Response(JSON.stringify({ status: "success" }), { status: 200 });
+  });
+  try {
+    const probe = await probeFlutterwaveAuth();
+    assert.equal(probe.state, "skipped");
+    const opened = await createFlutterwaveCheckout({
+      userId: "usr_live", email: "ada@example.com", name: "", phone: "", credit: 2000, charge: 2000, productId: "",
+      redirectUrl: "https://veri-logs.com/dashboard/wallet?gateway=flutterwave",
+    });
+    assert.equal(opened.url, "");
+    assert.match(opened.error, /temporarily unavailable/i);
+    assert.equal(called, 0);
+    const checked = await verifyAndSettleFlutterwave({ txRef: "fw_" + "a".repeat(24) });
+    assert.equal(checked.applied, false);
+    assert.equal(called, 0);
+  } finally {
+    setFlutterwaveFetcher(null);
+    clearFlutterwaveAuthCache();
+  }
+});
+
 test("a missing Flutterwave secret fails before a deposit row is created", async () => {
   process.env.FLW_ENV = "sandbox";
   delete process.env.FLW_SECRET_KEY;

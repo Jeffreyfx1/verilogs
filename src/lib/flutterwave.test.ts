@@ -10,12 +10,15 @@ import {
   customerCanFund,
   flutterwaveAuthState,
   flutterwaveBearer,
+  flutterwaveOutboundSecret,
   normalizeFlutterwaveKey,
   readFlutterwaveEnv,
   readFlutterwaveWebhook,
   readSafeTransaction,
   sameNaira,
+  verifyFlutterwaveWebhook,
 } from "@/lib/flutterwave";
+import { createHmac } from "node:crypto";
 
 test("sandbox accepts a test secret and rejects a live secret", () => {
   const sandbox = readFlutterwaveEnv({ FLW_ENV: "sandbox", FLW_SECRET_KEY: "FLWSECK_TEST-sandbox", FLW_PUBLIC_KEY: "FLWPUBK_TEST-sandbox", FLW_SECRET_HASH: "hash" });
@@ -24,6 +27,15 @@ test("sandbox accepts a test secret and rejects a live secret", () => {
   assert.equal(sandbox.secretKeyMode, "test");
   assert.equal(sandbox.publicKeyMode, "test");
   assert.equal(sandbox.secretHashSet, true);
+  assert.equal(sandbox.credentialsMatch, true);
+  const noPublic = readFlutterwaveEnv({ FLW_ENV: "sandbox", FLW_SECRET_KEY: "FLWSECK_TEST-sandbox", FLW_SECRET_HASH: "hash" });
+  assert.equal(noPublic.publicKeySet, false);
+  assert.equal(noPublic.checkoutReady, true);
+  assert.equal(noPublic.credentialsMatch, true);
+  const badPublic = readFlutterwaveEnv({ FLW_ENV: "sandbox", FLW_SECRET_KEY: "FLWSECK_TEST-sandbox", FLW_PUBLIC_KEY: "not-a-public-key" });
+  assert.equal(badPublic.checkoutReady, true);
+  assert.equal(badPublic.publicKeyMode, "unknown");
+  assert.match(badPublic.publicWarning, /does not turn payments off/);
   const liveKey = readFlutterwaveEnv({ FLW_ENV: "sandbox", FLW_SECRET_KEY: "FLWSECK-live" });
   assert.equal(liveKey.checkoutReady, false);
   assert.match(liveKey.reason, /sandbox/);
@@ -67,13 +79,36 @@ test("live mode accepts a live secret and rejects a test secret", () => {
   assert.equal(customerCanFund(quoted, "ok"), true);
   assert.equal(customerCanFund(quoted, "rejected"), false);
   assert.equal(customerCanFund(readFlutterwaveEnv({ FLW_ENV: "sandbox", FLW_SECRET_KEY: "FLWSECK-live" }), "ok"), false);
+  assert.equal(flutterwaveOutboundSecret({ FLW_ENV: "sandbox", FLW_SECRET_KEY: "FLWSECK-live" }), "");
+  assert.equal(flutterwaveOutboundSecret({ FLW_ENV: "sandbox", FLW_SECRET_KEY: "FLWSECK_TEST-sandbox" }), "FLWSECK_TEST-sandbox");
+  assert.equal(flutterwaveOutboundSecret({ FLW_ENV: "live", FLW_SECRET_KEY: "FLWSECK_TEST-sandbox" }), "");
+  assert.equal(flutterwaveOutboundSecret({ FLW_ENV: "live", FLW_SECRET_KEY: "FLWSECK-live" }), "FLWSECK-live");
+  assert.equal(new URL(FLUTTERWAVE_PAYMENTS_URL).host, "api.flutterwave.com");
+  assert.equal(new URL(flutterwaveVerifyByIdUrl("1")).host, "api.flutterwave.com");
 });
 
-test("webhook hash comparison is exact and does not accept a different length", () => {
+test("webhook hash comparison is exact and trims a copied newline", () => {
   assert.equal(flutterwaveHashOk("verilogs-hash", "verilogs-hash"), true);
-  assert.equal(flutterwaveHashOk("verilogs-hash", "verilogs-hash "), false);
+  assert.equal(flutterwaveHashOk("verilogs-hash", "verilogs-hash\n"), true);
+  assert.equal(flutterwaveHashOk("verilogs-hash", '"verilogs-hash"'), true);
   assert.equal(flutterwaveHashOk("", "verilogs-hash"), false);
   assert.equal(flutterwaveHashOk("short", "verilogs-hash"), false);
+  assert.equal(flutterwaveHashOk("verilogs-hash", "other-hash"), false);
+});
+
+test("webhook verification accepts verif-hash or flutterwave-signature and rejects unsigned calls", () => {
+  const raw = JSON.stringify({ event: "charge.completed" });
+  assert.equal(verifyFlutterwaveWebhook(raw, [{ name: "verif-hash", value: "hash" }], "hash").ok, true);
+  assert.equal(verifyFlutterwaveWebhook(raw, [{ name: "Verif-Hash", value: " hash " }], "FLW_SECRET_HASH=hash").ok, true);
+  assert.equal(verifyFlutterwaveWebhook(raw, [], "hash").reason, "header-missing");
+  assert.equal(verifyFlutterwaveWebhook(raw, [{ name: "verif-hash", value: "hash" }], "").reason, "hash-missing");
+  const mac = createHmac("sha256", "hash").update(raw).digest("base64");
+  assert.equal(verifyFlutterwaveWebhook(raw, [{ name: "flutterwave-signature", value: mac }], "hash").ok, true);
+  assert.equal(verifyFlutterwaveWebhook(raw, [{ name: "flutterwave-signature", value: "hash" }], "hash").ok, true);
+  assert.equal(verifyFlutterwaveWebhook(raw, [{ name: "flutterwave-signature", value: "nope" }], "hash").ok, false);
+  const wrongVerif = verifyFlutterwaveWebhook(raw, [{ name: "verif-hash", value: "nope" }, { name: "flutterwave-signature", value: mac }], "hash");
+  assert.equal(wrongVerif.ok, false);
+  assert.equal(wrongVerif.header, "verif-hash");
 });
 
 test("verify URLs are the documented Flutterwave v3 paths", () => {

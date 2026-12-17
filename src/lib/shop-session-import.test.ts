@@ -17,7 +17,16 @@ test("shop session calls keep the TanStack server cookie import", () => {
   assert.match(pub, /customerCanFund/);
   const admin = src.slice(src.indexOf("export async function adminIntegrationStatus"), src.indexOf("function packFiveSim"));
   assert.match(admin, /role !== "admin"/);
-  assert.match(admin, /Only an admin can view connection details/);
+  assert.match(admin, /flutterwaveEnvMatch/);
+  assert.match(admin, /flutterwaveWebhookError/);
+  assert.equal(pub.includes("flutterwaveWebhookError"), false);
+  const hosting = readFileSync(new URL("../routes/admin/hosting.tsx", import.meta.url), "utf8");
+  assert.match(hosting, /Last webhook delivery/);
+  assert.match(hosting, /Webhook configuration/);
+  assert.match(hosting, /Sandbox and live keys/);
+  assert.match(hosting, /tone="unused"/);
+  assert.equal(hosting.includes("on={status.flutterwaveSecretHash} title=\"Flutterwave webhook\""), false);
+  assert.equal(hosting.includes("on={status.flutterwaveWebhook === \"received\"}"), true);
   const wallet = readFileSync(new URL("../routes/dashboard/wallet.tsx", import.meta.url), "utf8");
   assert.equal(wallet.includes("not connected"), false);
   assert.equal(wallet.includes("FLW_"), false);

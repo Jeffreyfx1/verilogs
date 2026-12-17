@@ -3,10 +3,12 @@
  * Verify by id: GET https://api.flutterwave.com/v3/transactions/{id}/verify
  * Verify by tx_ref: GET https://api.flutterwave.com/v3/transactions/verify_by_reference?tx_ref=
  * Auth: Authorization: Bearer <FLW_SECRET_KEY>
- * Webhook authenticity: verif-hash header compared with FLW_SECRET_HASH.
+ * Webhook authenticity: v3 verif-hash must equal FLW_SECRET_HASH.
+ * v4 flutterwave-signature must be HMAC-SHA256 of the raw body, or the same secret hash.
+ * Unsigned requests are rejected. Sandbox and live both use api.flutterwave.com; the secret selects the environment.
  */
 
-import { timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 
 export const FLUTTERWAVE_PAYMENTS_URL = "https://api.flutterwave.com/v3/payments";
 export const FLUTTERWAVE_AUTH_URL = "https://api.flutterwave.com/v3/transactions?from=2020-01-01&to=2020-01-02&page=1";
@@ -35,6 +37,8 @@ export type FlutterwaveEnv = {
   secretHashSet: boolean;
   publicKeyMode: KeyMode;
   secretKeyMode: KeyMode;
+  /** True only when the secret prefix matches FLW_ENV. Unknown prefixes are not a match. */
+  credentialsMatch: boolean;
 };
 
 const SECRET_TOKEN = /FLWSECK(?:_TEST|_LIVE)?-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)?/;
@@ -62,7 +66,10 @@ export function normalizeFlutterwaveKey(value: string, kind: "secret" | "public"
 }
 
 export function normalizeFlutterwaveHash(value: string): string {
-  return unwrapValue(value);
+  let hash = unwrapValue(value);
+  const assigned = hash.match(/^(?:FLW_SECRET_HASH|FLUTTERWAVE_SECRET_HASH|SECRET_HASH)\s*[:=]\s*(.+)$/i);
+  if (assigned) hash = unwrapValue(assigned[1]);
+  return hash;
 }
 
 export function flutterwaveBearer(env: NodeJS.ProcessEnv = process.env): string {
@@ -91,6 +98,7 @@ export function readFlutterwaveEnv(env: NodeJS.ProcessEnv = process.env): Flutte
   const publicKeyMode = keyMode(publicKey, "public");
   const secretKeyMode = keyMode(secret, "secret");
   const expected = mode === "sandbox" ? "test" : mode === "live" ? "live" : "";
+  const credentialsMatch = !!expected && secretKeyMode === expected;
   let reason = "";
   let secretNote = "";
   if (!mode) reason = "FLW_ENV must be sandbox or live.";
@@ -98,8 +106,8 @@ export function readFlutterwaveEnv(env: NodeJS.ProcessEnv = process.env): Flutte
   else if (secretKeyMode !== "unknown" && secretKeyMode !== expected) reason = mode === "sandbox" ? "FLW_ENV is sandbox, but the secret key is a live key." : "FLW_ENV is live, but the secret key is a test key.";
   else if (secretKeyMode === "unknown") secretNote = "FLW_SECRET_KEY is set, but it does not use the FLWSECK prefix. Hosted checkout does not use the encryption key. Customers can pay only if Flutterwave accepts this secret.";
   let publicWarning = "";
-  if (publicKey && expected && publicKeyMode === "unknown") publicWarning = "FLW_PUBLIC_KEY is set, but it is not a Flutterwave public key. Hosted checkout does not send it to the browser.";
-  else if (publicKey && expected && publicKeyMode !== expected) publicWarning = mode === "sandbox" ? "FLW_PUBLIC_KEY is a live key while FLW_ENV is sandbox. Hosted checkout does not use it." : "FLW_PUBLIC_KEY is a test key while FLW_ENV is live. Hosted checkout does not use it.";
+  if (publicKey && expected && publicKeyMode === "unknown") publicWarning = "FLW_PUBLIC_KEY is set, but it is not a Flutterwave public key. Hosted checkout does not use it and this does not turn payments off.";
+  else if (publicKey && expected && publicKeyMode !== expected) publicWarning = mode === "sandbox" ? "FLW_PUBLIC_KEY is a live key while FLW_ENV is sandbox. Hosted checkout does not use it and this does not turn payments off." : "FLW_PUBLIC_KEY is a test key while FLW_ENV is live. Hosted checkout does not use it and this does not turn payments off.";
   return {
     mode,
     checkoutReady: reason === "",
@@ -111,12 +119,20 @@ export function readFlutterwaveEnv(env: NodeJS.ProcessEnv = process.env): Flutte
     secretHashSet: hash.length > 0,
     publicKeyMode,
     secretKeyMode,
+    credentialsMatch,
   };
 }
 
 export type FlutterwaveAuthState = "ok" | "rejected" | "unreachable" | "skipped";
 
-/** Customers can pay only after Flutterwave accepts the secret. A known live/test mismatch never counts. */
+/** Secret sent to api.flutterwave.com. Empty when sandbox would otherwise use a live key, or live would use a test key. */
+export function flutterwaveOutboundSecret(env: NodeJS.ProcessEnv = process.env): string {
+  const cfg = readFlutterwaveEnv(env);
+  if (!cfg.checkoutReady) return "";
+  if (cfg.mode === "sandbox" && cfg.secretKeyMode === "live") return "";
+  if (cfg.mode === "live" && cfg.secretKeyMode === "test") return "";
+  return normalizeFlutterwaveKey(String(env.FLW_SECRET_KEY || ""), "secret");
+}
 export function customerCanFund(env: FlutterwaveEnv, authState: FlutterwaveAuthState) {
   return env.checkoutReady && authState === "ok";
 }
@@ -140,14 +156,56 @@ export function flutterwaveVerifyByReferenceUrl(txRef: string) {
   return `https://api.flutterwave.com/v3/transactions/verify_by_reference?tx_ref=${encodeURIComponent(txRef)}`;
 }
 
+/** Constant-time match after the same trim used on FLW_SECRET_HASH. Different secrets never match. */
 export function flutterwaveHashOk(header: string | null, secretHash: string) {
-  const left = String(header || "");
-  const right = String(secretHash || "");
+  const left = normalizeFlutterwaveHash(String(header || ""));
+  const right = normalizeFlutterwaveHash(String(secretHash || ""));
   if (!left || !right) return false;
-  const a = Buffer.from(left);
-  const b = Buffer.from(right);
-  if (a.length !== b.length) return false;
+  const a = createHash("sha256").update(left).digest();
+  const b = createHash("sha256").update(right).digest();
   return timingSafeEqual(a, b);
+}
+
+export type FlutterwaveWebhookHeader = { name: string; value: string };
+
+export type FlutterwaveWebhookVerdict = {
+  ok: boolean;
+  reason: "ok" | "hash-missing" | "header-missing" | "mismatch";
+  header: string;
+  headerLen: number;
+  hashLen: number;
+  seen: string;
+};
+
+/** Accepts a v3 verif-hash or a v4 flutterwave-signature. A wrong verif-hash does not fall through. */
+export function verifyFlutterwaveWebhook(raw: string, headers: FlutterwaveWebhookHeader[], secretHash: string): FlutterwaveWebhookVerdict {
+  const hash = normalizeFlutterwaveHash(secretHash);
+  const hashLen = Buffer.byteLength(hash);
+  const seen = [...new Set(headers.map((item) => item.name.toLowerCase()).filter(Boolean))].slice(0, 8).join(",");
+  const pick = (name: string) => {
+    const row = headers.find((item) => item.name.toLowerCase() === name);
+    return row ? normalizeFlutterwaveHash(row.value) : "";
+  };
+  if (!hash) return { ok: false, reason: "hash-missing", header: "", headerLen: 0, hashLen: 0, seen };
+  const verif = pick("verif-hash") || pick("verif_hash");
+  if (verif) {
+    const ok = flutterwaveHashOk(verif, hash);
+    return { ok, reason: ok ? "ok" : "mismatch", header: "verif-hash", headerLen: Buffer.byteLength(verif), hashLen, seen };
+  }
+  const signature = pick("flutterwave-signature");
+  if (signature) {
+    let hmacOk = false;
+    try {
+      const mac = createHmac("sha256", hash).update(raw).digest("base64");
+      const hex = createHmac("sha256", hash).update(raw).digest("hex");
+      hmacOk = flutterwaveHashOk(signature, mac) || flutterwaveHashOk(signature, hex);
+    } catch {
+      hmacOk = false;
+    }
+    const ok = flutterwaveHashOk(signature, hash) || hmacOk;
+    return { ok, reason: ok ? "ok" : "mismatch", header: "flutterwave-signature", headerLen: Buffer.byteLength(signature), hashLen, seen };
+  }
+  return { ok: false, reason: "header-missing", header: "", headerLen: 0, hashLen, seen };
 }
 
 export function hostedCheckoutUrl(link: string) {

@@ -13,8 +13,7 @@ import {
   FLUTTERWAVE_REVIEW,
   FLUTTERWAVE_UNAVAILABLE,
   flutterwaveAuthState,
-  flutterwaveBearer,
-  flutterwaveHashOk,
+  flutterwaveOutboundSecret,
   flutterwaveVerifyByIdUrl,
   flutterwaveVerifyByReferenceUrl,
   flutterwaveWebhookHttp,
@@ -27,7 +26,9 @@ import {
   readFlutterwaveWebhook,
   readVerifyBody,
   sameNaira,
+  verifyFlutterwaveWebhook,
   type FlutterwaveAuthState,
+  type FlutterwaveWebhookHeader,
   type SafeFlutterwaveTx,
 } from "@/lib/flutterwave";
 import type { DepositStatus } from "@/lib/paystack-deposit";
@@ -48,11 +49,21 @@ export function clearFlutterwaveAuthCache() {
   authCache = null;
 }
 
-/** Confirms the secret is accepted by Flutterwave. Does not create a payment. */
+/** Confirms the secret is accepted by Flutterwave. Does not create a payment. A live secret is not sent while FLW_ENV is sandbox. */
 export async function probeFlutterwaveAuth(): Promise<AuthProbe> {
   const checkedAt = new Date().toISOString();
-  const secret = flutterwaveBearer();
-  if (!secret) return { state: "skipped", http: 0, checkedAt };
+  const cfg = readFlutterwaveEnv();
+  const secret = flutterwaveOutboundSecret();
+  if (!secret) {
+    const result: AuthProbe = { state: "skipped", http: 0, checkedAt };
+    if (cfg.secretKeySet && cfg.secretKeyMode !== "unknown") {
+      const stamp = `blocked:${cfg.mode}:${cfg.secretKeyMode}`;
+      if (authCache && authCache.stamp === stamp && Date.now() - authCache.at < 120000) return authCache.result;
+      console.error(`flutterwave endpoint=GET /v3/transactions status=0 name=auth message=skipped mode=${cfg.mode || "unset"} secret=${cfg.secretKeyMode}`);
+      authCache = { stamp, at: Date.now(), result };
+    }
+    return result;
+  }
   const stamp = createHash("sha256").update(secret).digest("hex").slice(0, 16);
   if (authCache && authCache.stamp === stamp && Date.now() - authCache.at < 120000) return authCache.result;
   let result: AuthProbe;
@@ -70,7 +81,6 @@ export async function probeFlutterwaveAuth(): Promise<AuthProbe> {
   }
   authCache = { stamp, at: Date.now(), result };
   if (result.state !== "ok") {
-    const cfg = readFlutterwaveEnv();
     console.error(`flutterwave endpoint=GET /v3/transactions status=${result.http} name=auth message=${result.state} mode=${cfg.mode || "unset"} secret=${cfg.secretKeyMode}`);
   }
   return result;
@@ -79,16 +89,18 @@ export async function probeFlutterwaveAuth(): Promise<AuthProbe> {
 export async function latestFlutterwaveSignals() {
   const hashSet = readFlutterwaveEnv().secretHashSet;
   const sql = await getSql();
-  let webhook: "unset" | "ready" | "rejected" | "received" = hashSet ? "ready" : "unset";
+  let webhook: "unset" | "ready" | "rejected" | "received" | "failed" = hashSet ? "ready" : "unset";
   let webhookAt = "";
+  let webhookError = "";
   try {
-    const rows = await sql.query<{ status: string; created_at: string }>(
-      "select status, created_at from shop_webhook_events where provider = 'flutterwave' order by created_at desc limit 1",
+    const rows = await sql.query<{ status: string; created_at: string; error: string }>(
+      "select status, created_at, error from shop_webhook_events where provider = 'flutterwave' order by created_at desc limit 1",
     );
     const row = rows[0];
     if (row) {
       webhookAt = String(row.created_at || "").slice(0, 40);
-      webhook = row.status === "rejected" ? "rejected" : "received";
+      webhookError = String(row.error || "").replace(/[\r\n]/g, " ").replace(/FLWSECK[A-Za-z0-9_-]*/g, "[redacted]").slice(0, 180);
+      webhook = row.status === "rejected" ? "rejected" : row.status === "failed" ? "failed" : "received";
     }
   } catch {
     webhook = hashSet ? "ready" : "unset";
@@ -106,7 +118,7 @@ export async function latestFlutterwaveSignals() {
   } catch {
     lastVerify = "";
   }
-  return { webhook, webhookAt, lastVerify };
+  return { webhook, webhookAt, webhookError, lastVerify };
 }
 
 export type FlutterwavePhase = "credited" | "failed" | "cancelled" | "pending" | "delayed" | "review";
@@ -380,7 +392,7 @@ async function balanceOf(userId: string) {
 }
 
 async function flutterwaveGet(url: string): Promise<{ ok: true; body: unknown } | { ok: false; unavailable: boolean; notFound: boolean }> {
-  const secret = flutterwaveBearer();
+  const secret = flutterwaveOutboundSecret();
   const cfg = readFlutterwaveEnv();
   if (!cfg.checkoutReady || !secret) return { ok: false, unavailable: true, notFound: false };
   let res: Response;
@@ -430,13 +442,21 @@ export async function verifyAndSettleFlutterwave(input: { txRef: string; transac
   return settleFlutterwaveDeposit(txRef, checked.tx);
 }
 
-export async function acceptFlutterwaveWebhook(raw: string, hashHeader: string | null): Promise<FlutterwaveSettle & { event: string }> {
+export async function acceptFlutterwaveWebhook(raw: string, hashHeader: string | null | FlutterwaveWebhookHeader[], seen: string[] = []): Promise<FlutterwaveSettle & { event: string }> {
   const hash = normalizeFlutterwaveHash(String(process.env.FLW_SECRET_HASH || ""));
-  const signatureOk = flutterwaveHashOk(hashHeader, hash);
-  if (!signatureOk) {
+  const presented = Array.isArray(hashHeader) ? hashHeader : [{ name: "verif-hash", value: String(hashHeader || "") }];
+  const verdict = verifyFlutterwaveWebhook(raw, presented, hash);
+  const seenLabel = [...new Set([...seen.map((name) => name.toLowerCase()), verdict.seen].filter(Boolean))].join(",").slice(0, 120);
+  if (!verdict.ok) {
+    const safe = verdict.reason === "hash-missing"
+      ? "FLW_SECRET_HASH was not set. The webhook was rejected."
+      : verdict.reason === "header-missing"
+        ? "The verif-hash header was missing. No unsigned webhook was accepted."
+        : `${verdict.header || "signature"} did not match the current FLW_SECRET_HASH (header length ${verdict.headerLen}, configured length ${verdict.hashLen}). An older hash is not accepted.`;
+    console.error(`flutterwave endpoint=POST /api/flutterwave/webhook status=401 name=signature message=${verdict.reason} header=${verdict.header || "missing"} headerLen=${verdict.headerLen} hashSet=${verdict.hashLen ? "yes" : "no"} hashLen=${verdict.hashLen} seen=${seenLabel || "none"}`);
     try {
       const { recordWebhook } = await import("@/lib/fulfilment.server");
-      await recordWebhook({ provider: "flutterwave", eventKey: `rejected:${Date.now().toString(36)}`, status: "rejected", summary: "Rejected signature", error: hash ? "Bad signature" : "Secret hash missing" });
+      await recordWebhook({ provider: "flutterwave", eventKey: `rejected:${Date.now().toString(36)}`, status: "rejected", summary: "Rejected signature", error: safe });
     } catch {
       /* logging must not change the rejection */
     }
@@ -484,7 +504,8 @@ export async function createFlutterwaveCheckout(input: {
   redirectUrl: string;
 }) {
   const cfg = readFlutterwaveEnv();
-  if (!cfg.checkoutReady) return { error: FLUTTERWAVE_UNAVAILABLE, url: "", reference: "" };
+  const secret = flutterwaveOutboundSecret();
+  if (!cfg.checkoutReady || !secret) return { error: FLUTTERWAVE_UNAVAILABLE, url: "", reference: "" };
   const credit = Math.round(input.credit);
   const charge = Math.round(input.charge);
   const email = String(input.email || "").trim().toLowerCase();
@@ -508,7 +529,6 @@ export async function createFlutterwaveCheckout(input: {
      values ($1, $2, $3, $4, $5, 'awaiting', 'flutterwave', 'NGN', '')`,
     [reference, input.userId, credit, charge, input.productId || ""],
   );
-  const secret = flutterwaveBearer();
   const customer: { email: string; name?: string; phonenumber?: string } = { email };
   const name = String(input.name || "").trim().slice(0, 120);
   const phone = String(input.phone || "").replace(/[^\d+]/g, "").slice(0, 16);

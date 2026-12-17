@@ -2125,9 +2125,9 @@ export async function creditFlutterwave(txRef: string, transactionId = "", expec
   };
 }
 
-export async function creditFlutterwaveWebhook(raw: string, hashHeader: string | null) {
+export async function creditFlutterwaveWebhook(raw: string, hashHeader: string | null | { name: string; value: string }[], seen: string[] = []) {
   const { acceptFlutterwaveWebhook } = await import("@/lib/flutterwave.server");
-  const settled = await acceptFlutterwaveWebhook(raw, hashHeader);
+  const settled = await acceptFlutterwaveWebhook(raw, hashHeader, seen);
   if (settled.phase === "credited" && settled.userId) {
     try {
       await rememberFlutterwaveCredit(settled);
@@ -2206,7 +2206,7 @@ export async function adminIntegrationStatus() {
   const flutterwave = readFlutterwaveEnv();
   const { probeFlutterwaveAuth, latestFlutterwaveSignals } = await import("@/lib/flutterwave.server");
   const auth = await probeFlutterwaveAuth();
-  const signals = await latestFlutterwaveSignals().catch(() => ({ webhook: "unset" as const, webhookAt: "", lastVerify: "" }));
+  const signals = await latestFlutterwaveSignals().catch(() => ({ webhook: "unset" as const, webhookAt: "", webhookError: "", lastVerify: "" }));
   return {
     error: "" as const,
     paystack: !!process.env.PAYSTACK_SECRET_KEY,
@@ -2217,6 +2217,7 @@ export async function adminIntegrationStatus() {
     flutterwave: customerCanFund(flutterwave, auth.state),
     flutterwaveConfigured: flutterwave.checkoutReady,
     flutterwaveEnv: flutterwave.mode,
+    flutterwaveEnvMatch: flutterwave.credentialsMatch,
     flutterwaveReason: flutterwave.reason,
     flutterwaveSecretNote: flutterwave.secretNote,
     flutterwavePublicKey: flutterwave.publicKeySet,
@@ -2230,6 +2231,7 @@ export async function adminIntegrationStatus() {
     flutterwaveAuthAt: auth.checkedAt,
     flutterwaveWebhook: signals.webhook,
     flutterwaveWebhookAt: signals.webhookAt,
+    flutterwaveWebhookError: signals.webhookError,
     flutterwaveLastVerify: signals.lastVerify,
     encryptionKeyRequired: false as const,
   };
