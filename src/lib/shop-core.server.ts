@@ -2184,6 +2184,7 @@ export async function publicIntegrationStatus() {
   return {
     google: !!(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET),
     funding: customerCanFund(flutterwave, authState),
+    flutterwave: customerCanFund(flutterwave, authState),
   };
 }
 
@@ -2217,6 +2218,7 @@ export async function adminIntegrationStatus() {
     flutterwaveConfigured: flutterwave.checkoutReady,
     flutterwaveEnv: flutterwave.mode,
     flutterwaveReason: flutterwave.reason,
+    flutterwaveSecretNote: flutterwave.secretNote,
     flutterwavePublicKey: flutterwave.publicKeySet,
     flutterwavePublicMode: flutterwave.publicKeyMode,
     flutterwavePublicNote: flutterwave.publicWarning,

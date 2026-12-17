@@ -8,6 +8,7 @@ import {
   flutterwaveWebhookHttp,
   hostedCheckoutUrl,
   customerCanFund,
+  flutterwaveAuthState,
   flutterwaveBearer,
   normalizeFlutterwaveKey,
   readFlutterwaveEnv,
@@ -46,8 +47,22 @@ test("live mode accepts a live secret and rejects a test secret", () => {
   assert.match(pasted.publicWarning, /live key/);
   const encryption = readFlutterwaveEnv({ FLW_ENV: "sandbox", FLW_SECRET_KEY: "FLWSECK_TESTd4e8encryptionkey" });
   assert.equal(encryption.secretKeyMode, "unknown");
-  assert.equal(encryption.checkoutReady, false);
-  assert.match(encryption.reason, /encryption key/i);
+  assert.equal(encryption.checkoutReady, true);
+  assert.equal(encryption.reason, "");
+  assert.match(encryption.secretNote, /encryption key/i);
+  assert.equal(customerCanFund(encryption, "ok"), true);
+  assert.equal(customerCanFund(encryption, "rejected"), false);
+  const unrecognized = readFlutterwaveEnv({ FLW_ENV: '"sandbox"', FLW_SECRET_KEY: "not-the-encryption-key", FLW_PUBLIC_KEY: "'also-not-a-public-key'" });
+  assert.equal(unrecognized.mode, "sandbox");
+  assert.equal(unrecognized.secretKeyMode, "unknown");
+  assert.equal(unrecognized.publicKeyMode, "unknown");
+  assert.equal(unrecognized.checkoutReady, true);
+  assert.equal(customerCanFund(unrecognized, "unreachable"), false);
+  assert.equal(flutterwaveAuthState(200, { status: "success", message: "Transactions fetched" }), "ok");
+  assert.equal(flutterwaveAuthState(404, { status: "error", message: "No transactions found" }), "ok");
+  assert.equal(flutterwaveAuthState(401, { status: "error", message: "Invalid authorization key" }), "rejected");
+  assert.equal(flutterwaveAuthState(200, { status: "error", message: "Invalid authorization key" }), "rejected");
+  assert.equal(flutterwaveAuthState(500, { status: "error", message: "temporarily unavailable" }), "unreachable");
   assert.equal(normalizeFlutterwaveKey("Bearer FLWSECK_LIVE-abc", "secret").startsWith("FLWSECK_LIVE-"), true);
   assert.equal(customerCanFund(quoted, "ok"), true);
   assert.equal(customerCanFund(quoted, "rejected"), false);

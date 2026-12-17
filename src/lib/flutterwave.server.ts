@@ -12,6 +12,7 @@ import {
   FLUTTERWAVE_PENDING,
   FLUTTERWAVE_REVIEW,
   FLUTTERWAVE_UNAVAILABLE,
+  flutterwaveAuthState,
   flutterwaveBearer,
   flutterwaveHashOk,
   flutterwaveVerifyByIdUrl,
@@ -61,11 +62,9 @@ export async function probeFlutterwaveAuth(): Promise<AuthProbe> {
       headers: { Authorization: `Bearer ${secret}`, Accept: "application/json" },
       signal: AbortSignal.timeout(8000),
     });
-    const body = await res.json().catch(() => null) as { status?: string } | null;
-    const apiStatus = String(body?.status || "");
-    if (res.status === 200 && apiStatus === "success") result = { state: "ok", http: res.status, checkedAt };
-    else if (res.status === 401 || res.status === 403) result = { state: "rejected", http: res.status, checkedAt };
-    else result = { state: "unreachable", http: res.status, checkedAt };
+    const body = await res.json().catch(() => null) as { status?: string; message?: string } | null;
+    const state = flutterwaveAuthState(res.status, body);
+    result = { state, http: res.status, checkedAt };
   } catch {
     result = { state: "unreachable", http: 0, checkedAt };
   }

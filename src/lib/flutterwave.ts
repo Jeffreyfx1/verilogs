@@ -28,6 +28,7 @@ export type FlutterwaveEnv = {
   mode: FlutterwaveMode | "";
   checkoutReady: boolean;
   reason: string;
+  secretNote: string;
   publicWarning: string;
   publicKeySet: boolean;
   secretKeySet: boolean;
@@ -39,13 +40,21 @@ export type FlutterwaveEnv = {
 const SECRET_TOKEN = /FLWSECK(?:_TEST|_LIVE)?-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)?/;
 const PUBLIC_TOKEN = /FLWPUBK(?:_TEST|_LIVE)?-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)?/;
 
+function unwrapValue(value: string) {
+  let key = String(value || "").replace(/[\u200B-\u200D\u2060\uFEFF]/g, "").trim();
+  for (let i = 0; i < 2; i += 1) {
+    if ((key.startsWith('"') && key.endsWith('"')) || (key.startsWith("'") && key.endsWith("'")) || (key.startsWith("`") && key.endsWith("`"))) key = key.slice(1, -1).trim();
+    else break;
+  }
+  return key;
+}
+
 /** Drops wrapping quotes, a copied "KEY=..." line, and invisible characters. Does not invent a key. */
 export function normalizeFlutterwaveKey(value: string, kind: "secret" | "public"): string {
-  let key = String(value || "").replace(/[\u200B-\u200D\u2060\uFEFF]/g, "").trim();
-  if ((key.startsWith('"') && key.endsWith('"')) || (key.startsWith("'") && key.endsWith("'"))) key = key.slice(1, -1).trim();
+  let key = unwrapValue(value);
   key = key.replace(/^Bearer\s+/i, "").trim();
   const assigned = key.match(/^(?:FLW_(?:SECRET|PUBLIC)_KEY|FLUTTERWAVE_(?:SECRET|PUBLIC)_KEY)\s*=\s*(.+)$/i);
-  if (assigned) key = assigned[1].trim().replace(/^["']|["']$/g, "");
+  if (assigned) key = unwrapValue(assigned[1]);
   const prefix = kind === "secret" ? "FLWSECK" : "FLWPUBK";
   if (key.startsWith(prefix)) return key;
   const token = key.match(kind === "secret" ? SECRET_TOKEN : PUBLIC_TOKEN);
@@ -53,9 +62,7 @@ export function normalizeFlutterwaveKey(value: string, kind: "secret" | "public"
 }
 
 export function normalizeFlutterwaveHash(value: string): string {
-  let hash = String(value || "").replace(/[\u200B-\u200D\u2060\uFEFF]/g, "").trim();
-  if ((hash.startsWith('"') && hash.endsWith('"')) || (hash.startsWith("'") && hash.endsWith("'"))) hash = hash.slice(1, -1).trim();
-  return hash;
+  return unwrapValue(value);
 }
 
 export function flutterwaveBearer(env: NodeJS.ProcessEnv = process.env): string {
@@ -76,7 +83,7 @@ function keyMode(value: string, kind: "secret" | "public"): KeyMode {
 }
 
 export function readFlutterwaveEnv(env: NodeJS.ProcessEnv = process.env): FlutterwaveEnv {
-  const raw = String(env.FLW_ENV || "").trim().toLowerCase();
+  const raw = unwrapValue(String(env.FLW_ENV || "")).toLowerCase();
   const mode: FlutterwaveMode | "" = raw === "sandbox" || raw === "test" ? "sandbox" : raw === "live" || raw === "production" || raw === "prod" ? "live" : "";
   const publicKey = normalizeFlutterwaveKey(String(env.FLW_PUBLIC_KEY || ""), "public");
   const secret = normalizeFlutterwaveKey(String(env.FLW_SECRET_KEY || ""), "secret");
@@ -85,10 +92,11 @@ export function readFlutterwaveEnv(env: NodeJS.ProcessEnv = process.env): Flutte
   const secretKeyMode = keyMode(secret, "secret");
   const expected = mode === "sandbox" ? "test" : mode === "live" ? "live" : "";
   let reason = "";
+  let secretNote = "";
   if (!mode) reason = "FLW_ENV must be sandbox or live.";
   else if (!secret) reason = "FLW_SECRET_KEY is not set.";
-  else if (secretKeyMode === "unknown") reason = "FLW_SECRET_KEY is set, but it is not a Flutterwave test or live secret. Hosted checkout does not use the encryption key.";
-  else if (secretKeyMode !== expected) reason = mode === "sandbox" ? "FLW_ENV is sandbox, but the secret key is a live key." : "FLW_ENV is live, but the secret key is a test key.";
+  else if (secretKeyMode !== "unknown" && secretKeyMode !== expected) reason = mode === "sandbox" ? "FLW_ENV is sandbox, but the secret key is a live key." : "FLW_ENV is live, but the secret key is a test key.";
+  else if (secretKeyMode === "unknown") secretNote = "FLW_SECRET_KEY is set, but it does not use the FLWSECK prefix. Hosted checkout does not use the encryption key. Customers can pay only if Flutterwave accepts this secret.";
   let publicWarning = "";
   if (publicKey && expected && publicKeyMode === "unknown") publicWarning = "FLW_PUBLIC_KEY is set, but it is not a Flutterwave public key. Hosted checkout does not send it to the browser.";
   else if (publicKey && expected && publicKeyMode !== expected) publicWarning = mode === "sandbox" ? "FLW_PUBLIC_KEY is a live key while FLW_ENV is sandbox. Hosted checkout does not use it." : "FLW_PUBLIC_KEY is a test key while FLW_ENV is live. Hosted checkout does not use it.";
@@ -96,6 +104,7 @@ export function readFlutterwaveEnv(env: NodeJS.ProcessEnv = process.env): Flutte
     mode,
     checkoutReady: reason === "",
     reason,
+    secretNote,
     publicWarning,
     publicKeySet: publicKey.length > 0,
     secretKeySet: secret.length > 0,
@@ -107,9 +116,20 @@ export function readFlutterwaveEnv(env: NodeJS.ProcessEnv = process.env): Flutte
 
 export type FlutterwaveAuthState = "ok" | "rejected" | "unreachable" | "skipped";
 
-/** The pay button is on only when the secret matches the mode and Flutterwave accepted it. */
+/** Customers can pay only after Flutterwave accepts the secret. A known live/test mismatch never counts. */
 export function customerCanFund(env: FlutterwaveEnv, authState: FlutterwaveAuthState) {
   return env.checkoutReady && authState === "ok";
+}
+
+/** Maps a Flutterwave read response to a connection result. Does not include the response body. */
+export function flutterwaveAuthState(http: number, body: { status?: string; message?: string } | null): FlutterwaveAuthState {
+  const status = String(body?.status || "");
+  const message = String(body?.message || "");
+  const authFailure = http === 401 || http === 403 || /authoriz|unauthor|invalid (?:api |secret |authorization )?key|authentication failed/i.test(message);
+  if (authFailure) return "rejected";
+  if (http === 200 && status === "success") return "ok";
+  if ((http === 200 || http === 404) && /no transactions?|transactions? not found|could not find any transaction/i.test(message)) return "ok";
+  return "unreachable";
 }
 
 export function flutterwaveVerifyByIdUrl(id: string) {
