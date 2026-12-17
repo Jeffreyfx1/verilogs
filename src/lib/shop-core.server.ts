@@ -401,8 +401,19 @@ export async function currentShop(): Promise<ApplyResult> {
   } catch (err) {
     console.error("paystack recover skipped", err instanceof Error ? err.message : err);
   }
-  const session = await readSession();
-  return result(doc, session.userId, session.draft, null);
+  // The catalogue is public. A session-cookie failure must not hide it.
+  let sessionUserId: string | null = null;
+  let sessionDraft: Draft | null = null;
+  try {
+    const session = await readSession();
+    sessionUserId = session.userId;
+    sessionDraft = session.draft;
+  } catch (err) {
+    const name = err instanceof Error ? err.name : "Error";
+    const message = (err instanceof Error ? err.message : "failed").replace(/[\r\n]/g, " ").slice(0, 180);
+    console.error(`shop endpoint=GET /_serverFn/pullShop status=200 name=${name} message=${message} session=skipped`);
+  }
+  return result(doc, sessionUserId, sessionDraft, null);
 }
 
 export async function applyAct(op: string, payload: Record<string, unknown>): Promise<ApplyResult> {

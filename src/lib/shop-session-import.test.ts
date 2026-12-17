@@ -9,4 +9,6 @@ test("shop session calls keep the TanStack server cookie import", () => {
   assert.match(src, /\bdeleteCookie\b/);
   assert.match(src, /\bgetRequestUrl\b/);
   assert.match(src, /readFlutterwaveEnv/);
+  assert.match(src, /session=skipped/);
+  assert.match(src, /The catalogue is public/);
 });

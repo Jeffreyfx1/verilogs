@@ -50,6 +50,19 @@ let rev = 0;
 let loginFlight: Promise<ShopState> | null = null;
 const purchaseKeys = new Map<string, string>();
 
+async function retryShop<T>(fn: () => Promise<T>) {
+  let last: unknown;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      return await fn();
+    } catch (err) {
+      last = err;
+      if (attempt < 2) await new Promise((resolve) => window.setTimeout(resolve, 400 * (attempt + 1)));
+    }
+  }
+  throw last;
+}
+
 export const useStore = create<Store>((set) => {
   const adopt = (state: Data) => set({ ...normalizeData(state), ready: true });
   const run = async (op: string, payload?: Record<string, unknown>) => {
@@ -107,11 +120,12 @@ export const useStore = create<Store>((set) => {
         })
         .catch(() => {
           window.clearTimeout(timer);
+          booted = false;
           set((state) => (state.ready ? state : { bootError: "Could not reach the shop. Try again." }));
         });
     },
-    register: async (input) => (await run("register", input)).error,
-    login: async (email, password, remember = true) => (await run("login", { email, password, remember })).error,
+    register: async (input) => retryShop(() => run("register", input).then((res) => res.error)),
+    login: async (email, password, remember = true) => retryShop(() => run("login", { email, password, remember }).then((res) => res.error)),
     logout: () => void run("logout"),
     completeGoogle: async (input) => (await run("completeGoogle", input)).error,
     resetPassword: async (email, password) => (await run("resetPassword", { email, password })).error,
