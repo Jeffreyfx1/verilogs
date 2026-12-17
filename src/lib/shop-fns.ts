@@ -46,9 +46,20 @@ async function core() {
   return import("./shop-core.server");
 }
 
+function logShopFailure(endpoint: string, err: unknown) {
+  const name = err instanceof Error ? err.name : "Error";
+  const message = (err instanceof Error ? err.message : "failed").replace(/[\r\n]/g, " ").slice(0, 180);
+  console.error(`shop endpoint=${endpoint} status=500 name=${name} message=${message}`);
+}
+
 export const pullShop = createServerFn({ method: "GET" }).handler(async (): Promise<ShopPayload> => {
-  const { currentShop } = await core();
-  return currentShop();
+  try {
+    const { currentShop } = await core();
+    return currentShop();
+  } catch (err) {
+    logShopFailure("GET /_serverFn/pullShop", err);
+    throw err;
+  }
 });
 
 export const shopAct = createServerFn({ method: "POST" })
@@ -57,8 +68,13 @@ export const shopAct = createServerFn({ method: "POST" })
     return { op: input.op, payload: input.payload && typeof input.payload === "object" ? input.payload : {} };
   })
   .handler(async ({ data }): Promise<ShopPayload> => {
-    const { applyAct } = await core();
-    return applyAct(data.op, data.payload);
+    try {
+      const { applyAct } = await core();
+      return applyAct(data.op, data.payload);
+    } catch (err) {
+      logShopFailure(`POST /_serverFn/shopAct op=${data.op}`, err);
+      throw err;
+    }
   });
 
 export const hostStatus = createServerFn({ method: "GET" }).handler(async () => {

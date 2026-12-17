@@ -87,7 +87,19 @@ export const useStore = create<Store>((set) => {
       const timer = window.setTimeout(() => {
         set((state) => (state.ready ? state : { bootError: "VeriLogs did not answer in time." }));
       }, 18000);
-      void pullShop()
+      const load = async () => {
+        let last: unknown;
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          try {
+            return await pullShop();
+          } catch (err) {
+            last = err;
+            if (attempt < 2) await new Promise((resolve) => window.setTimeout(resolve, 400 * (attempt + 1)));
+          }
+        }
+        throw last;
+      };
+      void load()
         .then((res) => {
           window.clearTimeout(timer);
           if (mine === rev) adopt(res.state);
@@ -95,7 +107,7 @@ export const useStore = create<Store>((set) => {
         })
         .catch(() => {
           window.clearTimeout(timer);
-          set({ ready: true, bootError: null });
+          set((state) => (state.ready ? state : { bootError: "Could not reach the shop. Try again." }));
         });
     },
     register: async (input) => (await run("register", input)).error,
