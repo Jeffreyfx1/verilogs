@@ -6,6 +6,7 @@ export const DEPOSIT_LABEL = {
   credited: "Credited",
   failed: "Failed",
   needs_reconciliation: "Verification required",
+  cancelled: "Cancelled",
 } as const;
 
 export type DepositStatus = keyof typeof DEPOSIT_LABEL;

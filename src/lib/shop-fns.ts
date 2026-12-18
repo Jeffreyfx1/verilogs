@@ -94,6 +94,44 @@ export const beginFlutterwave = createServerFn({ method: "POST" })
     return startFlutterwave(data.amount, data.productId);
   });
 
+export const beginFlutterwaveTransfer = createServerFn({ method: "POST" })
+  .validator((input: { amount: number; productId?: string }) => ({ amount: Number(input?.amount), productId: String(input?.productId || "") }))
+  .handler(async ({ data }) => {
+    const { startFlutterwaveTransfer } = await core();
+    return startFlutterwaveTransfer(data.amount, data.productId);
+  });
+
+export const openFlutterwaveTransfer = createServerFn({ method: "POST" })
+  .validator((input: { reference?: string }) => ({ reference: String(input?.reference || "").slice(0, 80) }))
+  .handler(async ({ data }) => {
+    const { openFlutterwaveTransfer } = await core();
+    return openFlutterwaveTransfer(data.reference);
+  });
+
+export const cancelFlutterwaveTransfer = createServerFn({ method: "POST" })
+  .validator((input: { reference?: string }) => ({ reference: String(input?.reference || "").slice(0, 80) }))
+  .handler(async ({ data }) => {
+    const { cancelFlutterwaveTransferForSession } = await core();
+    return cancelFlutterwaveTransferForSession(data.reference);
+  });
+
+export const paymentDesk = createServerFn({ method: "POST" })
+  .validator((input: { query?: string; filter?: string }) => {
+    const filter = String(input?.filter || "all");
+    return {
+      query: String(input?.query || "").slice(0, 80),
+      filter: ["all", "successful", "pending", "failed", "uncredited", "recovered", "webhook"].includes(filter) ? filter : "all",
+    };
+  })
+  .handler(async ({ data }) => {
+    const { adminContext } = await core();
+    const admin = await adminContext();
+    const empty = { counts: { pending: 0, uncredited: 0, failed: 0, rejectedWebhooks: 0, duplicateEvents: 0, ledgerMismatches: 0 }, rows: [] as Awaited<ReturnType<typeof import("@/lib/flutterwave.server").listFlutterwavePayments>>["rows"], webhooks: [] as Awaited<ReturnType<typeof import("@/lib/flutterwave.server").listFlutterwavePayments>>["webhooks"] };
+    if (!admin) return { error: "Only an admin can do that.", ...empty };
+    const { listFlutterwavePayments } = await import("@/lib/flutterwave.server");
+    return { error: null as string | null, ...(await listFlutterwavePayments(data.query, data.filter)) };
+  });
+
 export const confirmFlutterwave = createServerFn({ method: "POST" })
   .validator((input: { txRef?: string; transactionId?: string }) => ({
     txRef: String(input?.txRef || "").slice(0, 80),

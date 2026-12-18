@@ -76,6 +76,7 @@ export function AppShell({ admin, children }: { admin?: boolean; children: React
     { to: "/admin/complaints", label: "Complaints", icon: glyph.support },
     { to: "/admin/customers", label: "Customers", icon: glyph.users },
     { to: "/admin/deposits", label: "Wallet deposits", icon: glyph.wallet },
+    { to: "/admin/payments", label: "Payment recovery", icon: glyph.wallet },
     { to: "/admin/referrals", label: "Referrals", icon: glyph.users },
     { to: "/admin/content", label: "Content & settings", icon: glyph.settings },
     { to: "/admin/website", label: "Website content", icon: glyph.scroll },

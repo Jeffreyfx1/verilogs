@@ -3,6 +3,7 @@ import { getSql } from "@/lib/db";
 import { creditBalance } from "@/lib/shop-wallet.server";
 import {
   FLUTTERWAVE_AUTH_URL,
+  FLUTTERWAVE_BANK_TRANSFER_URL,
   FLUTTERWAVE_CANCELLED,
   FLUTTERWAVE_CHECKOUT_FAILED,
   FLUTTERWAVE_CREDITED,
@@ -13,7 +14,9 @@ import {
   FLUTTERWAVE_REVIEW,
   FLUTTERWAVE_UNAVAILABLE,
   flutterwaveAuthState,
+  flutterwaveFullName,
   flutterwaveOutboundSecret,
+  flutterwavePhone,
   flutterwaveVerifyByIdUrl,
   flutterwaveVerifyByReferenceUrl,
   flutterwaveWebhookHttp,
@@ -21,11 +24,14 @@ import {
   isFlutterwaveReference,
   isFlutterwaveTransactionId,
   normalizeFlutterwaveHash,
+  parseFlutterwaveExpiry,
   paymentPhase,
+  readBankTransferCharge,
   readFlutterwaveEnv,
   readFlutterwaveWebhook,
   readVerifyBody,
   sameNaira,
+  transferCustomerStatus,
   verifyFlutterwaveWebhook,
   type FlutterwaveAuthState,
   type FlutterwaveWebhookHeader,
@@ -210,6 +216,7 @@ async function touchDeposit(input: {
        detail = $9,
        paid_at = coalesce($10, paid_at),
        last_verify_at = now(),
+       verify_attempts = verify_attempts + 1,
        updated_at = now()
      where reference = $1 and provider = 'flutterwave'`,
     [
@@ -296,6 +303,13 @@ export async function settleFlutterwaveDeposit(reference: string, tx: SafeFlutte
       });
       return { ...emptySettle(clean, "review", FLUTTERWAVE_REVIEW, 200), userId: row.user_id, amount: Number(row.credit) || 0, charge: Number(row.charge) || 0, productId: row.product_id || "" };
     }
+    if (row.status === "cancelled") {
+      await touchDeposit({
+        reference: clean, status: "cancelled", gatewayStatus: failure === "not_found" ? "not_found" : "", gatewayTxId: "", gatewayRef: "",
+        paymentType: "", verifiedAmount: 0, detail: FLUTTERWAVE_CANCELLED,
+      });
+      return { ...emptySettle(clean, "cancelled", FLUTTERWAVE_CANCELLED), userId: row.user_id, amount: Number(row.credit) || 0, charge: Number(row.charge) || 0, productId: row.product_id || "" };
+    }
     const phase = failure === "not_found" ? "pending" : "delayed";
     await touchDeposit({
       reference: clean,
@@ -317,6 +331,13 @@ export async function settleFlutterwaveDeposit(reference: string, tx: SafeFlutte
     return { ...emptySettle(clean, "review", FLUTTERWAVE_REVIEW), userId: row.user_id };
   }
   const phase = paymentPhase(tx.status);
+  if (row.status === "cancelled" && phase !== "successful" && phase !== "reversed") {
+    await touchDeposit({
+      reference: clean, status: "cancelled", gatewayStatus: tx.status || phase, gatewayTxId: tx.id, gatewayRef: tx.flwRef,
+      paymentType: tx.paymentType, verifiedAmount: tx.amount || 0, detail: FLUTTERWAVE_CANCELLED,
+    });
+    return { ...emptySettle(clean, "cancelled", FLUTTERWAVE_CANCELLED), userId: row.user_id, amount: Number(row.credit) || 0, charge: Number(row.charge) || 0, productId: row.product_id || "" };
+  }
   if (phase === "pending" || phase === "unknown") {
     await touchDeposit({
       reference: clean, status: "awaiting", gatewayStatus: tx.status || "pending", gatewayTxId: tx.id, gatewayRef: tx.flwRef,
@@ -328,7 +349,7 @@ export async function settleFlutterwaveDeposit(reference: string, tx: SafeFlutte
   if (phase === "failed" || phase === "cancelled") {
     const customerPhase = phase === "cancelled" ? "cancelled" : "failed";
     await touchDeposit({
-      reference: clean, status: "failed", gatewayStatus: phase === "cancelled" ? "cancelled" : "failed", gatewayTxId: tx.id, gatewayRef: tx.flwRef,
+      reference: clean, status: customerPhase === "cancelled" ? "cancelled" : "failed", gatewayStatus: phase === "cancelled" ? "cancelled" : "failed", gatewayTxId: tx.id, gatewayRef: tx.flwRef,
       paymentType: tx.paymentType, verifiedAmount: tx.amount || 0, detail: customerMessage(customerPhase),
     });
     return { ...emptySettle(clean, customerPhase, customerMessage(customerPhase)), userId: row.user_id, amount: Number(row.credit) || 0, charge: Number(row.charge) || 0, productId: row.product_id || "" };
@@ -563,15 +584,228 @@ export async function createFlutterwaveCheckout(input: {
   return { error: "", url: link, reference };
 }
 
+const emptyTransfer = (error: string, reference = ""): FlutterwaveTransferView => ({
+  error,
+  reference,
+  credit: 0,
+  charge: 0,
+  account: "",
+  bank: "",
+  accountName: "",
+  transferAmount: 0,
+  expiresAt: "",
+  expiresMs: null,
+  note: "",
+  phase: "failed",
+  label: "Payment failed",
+});
+
+export type FlutterwaveTransferView = {
+  error: string;
+  reference: string;
+  credit: number;
+  charge: number;
+  account: string;
+  bank: string;
+  accountName: string;
+  transferAmount: number;
+  expiresAt: string;
+  expiresMs: number | null;
+  note: string;
+  phase: "awaiting" | "processing" | "successful" | "failed" | "expired" | "cancelled";
+  label: string;
+};
+
+type TransferRow = {
+  reference: string;
+  user_id: string;
+  credit: number;
+  charge: number;
+  status: string;
+  provider: string;
+  transfer_account: string;
+  transfer_bank: string;
+  transfer_account_name: string;
+  transfer_expires: string;
+  transfer_amount: number;
+  transfer_note: string;
+  verify_attempts: number;
+  gateway_tx_id: string;
+  gateway_ref: string;
+  gateway_status: string;
+  payment_type: string;
+  ledger_ref: string;
+  detail: string;
+  last_verify_at: string | null;
+  last_recover_at: string | null;
+  paid_at: string | null;
+  updated_at: string | null;
+  email?: string;
+  customer_name?: string;
+};
+
+function transferView(row: TransferRow, revealAccount: boolean): FlutterwaveTransferView {
+  const shown = transferCustomerStatus(row.status, row.transfer_expires || "");
+  const expiresMs = parseFlutterwaveExpiry(row.transfer_expires || "");
+  const transferAmount = Number(row.transfer_amount) > 0 ? Number(row.transfer_amount) : Number(row.charge) || 0;
+  return {
+    error: "",
+    reference: row.reference,
+    credit: Number(row.credit) || 0,
+    charge: Number(row.charge) || 0,
+    account: revealAccount ? String(row.transfer_account || "") : "",
+    bank: String(row.transfer_bank || ""),
+    accountName: String(row.transfer_account_name || ""),
+    transferAmount,
+    expiresAt: String(row.transfer_expires || ""),
+    expiresMs,
+    note: String(row.transfer_note || ""),
+    phase: shown.phase,
+    label: shown.label,
+  };
+}
+
+/** Creates a pending deposit and asks Flutterwave for a temporary NGN account. Never invents the account. */
+export async function createFlutterwaveBankTransfer(input: {
+  userId: string;
+  email: string;
+  name: string;
+  phone: string;
+  credit: number;
+  charge: number;
+  productId: string;
+}): Promise<FlutterwaveTransferView> {
+  const cfg = readFlutterwaveEnv();
+  const secret = flutterwaveOutboundSecret();
+  if (!cfg.checkoutReady || !secret) return emptyTransfer(FLUTTERWAVE_UNAVAILABLE);
+  const credit = Math.round(input.credit);
+  const charge = Math.round(input.charge);
+  const email = String(input.email || "").trim().toLowerCase();
+  const fullname = flutterwaveFullName(input.name);
+  const phone = flutterwavePhone(input.phone);
+  if (!input.userId || !email || credit < 100 || credit > 500000 || charge < credit || charge > 2000000) {
+    return emptyTransfer(credit < 100 || credit > 500000 ? "Amount must be between ₦100 and ₦500,000." : FLUTTERWAVE_CHECKOUT_FAILED);
+  }
+  if (!fullname) return emptyTransfer("Add your name on your profile before generating a bank account.");
+  if (!phone) return emptyTransfer("Add a Nigerian phone number on your profile before generating a bank account.");
+  const reference = "fw_" + crypto.randomUUID().replace(/-/g, "").slice(0, 24);
+  const sql = await getSql();
+  await sql.query(
+    `insert into shop_deposits (reference, user_id, credit, charge, product_id, status, provider, currency, payment_type, detail)
+     values ($1, $2, $3, $4, $5, 'awaiting', 'flutterwave', 'NGN', 'banktransfer', '')`,
+    [reference, input.userId, credit, charge, input.productId || ""],
+  );
+  let res: Response;
+  try {
+    res = await fetcher(FLUTTERWAVE_BANK_TRANSFER_URL, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${secret}`, "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({
+        tx_ref: reference,
+        amount: charge,
+        currency: "NGN",
+        email,
+        fullname,
+        phone_number: phone,
+        bank_transfer_options: { expires: 3600 },
+        meta: { user_id: input.userId, credit, product_id: input.productId || "" },
+      }),
+      signal: AbortSignal.timeout(20000),
+    });
+  } catch {
+    await sql.query("update shop_deposits set status = 'failed', detail = $2, updated_at = now() where reference = $1 and status = 'awaiting' and provider = 'flutterwave'", [reference, FLUTTERWAVE_CHECKOUT_FAILED]);
+    return { ...emptyTransfer(FLUTTERWAVE_CHECKOUT_FAILED, reference), reference };
+  }
+  const body = await res.json().catch(() => null);
+  const parsed = readBankTransferCharge(body);
+  if (!res.ok || !parsed.ok || !parsed.details) {
+    console.error(`flutterwave endpoint=POST /v3/charges?type=bank_transfer status=${res.status} message=no-account`);
+    await sql.query("update shop_deposits set status = 'failed', detail = $2, updated_at = now() where reference = $1 and status = 'awaiting' and provider = 'flutterwave'", [reference, "Flutterwave did not return a bank account. Your wallet was not charged."]);
+    return { ...emptyTransfer("Flutterwave did not return a bank account. Your wallet was not charged.", reference), reference };
+  }
+  const details = parsed.details;
+  const transferAmount = details.amount && details.amount > 0 ? Math.round(details.amount) : charge;
+  await sql.query(
+    `update shop_deposits set
+       transfer_account = $2,
+       transfer_bank = $3,
+       transfer_account_name = $4,
+       transfer_expires = $5,
+       transfer_amount = $6,
+       transfer_note = $7,
+       gateway_tx_id = case when $8 <> '' then $8 else gateway_tx_id end,
+       gateway_ref = case when $9 <> '' then $9 else gateway_ref end,
+       payment_type = 'banktransfer',
+       updated_at = now()
+     where reference = $1 and provider = 'flutterwave'`,
+    [reference, details.account, details.bank, details.accountName, details.expiresAt, transferAmount, details.note, details.transactionId, details.transferReference],
+  );
+  const stored = await loadTransfer(reference);
+  return stored ? transferView(stored, true) : emptyTransfer(FLUTTERWAVE_CHECKOUT_FAILED, reference);
+}
+
+async function loadTransfer(reference: string) {
+  const sql = await getSql();
+  const rows = await sql.query<TransferRow>(
+    `select reference, user_id, credit, charge, status, provider,
+            coalesce(transfer_account, '') as transfer_account,
+            coalesce(transfer_bank, '') as transfer_bank,
+            coalesce(transfer_account_name, '') as transfer_account_name,
+            coalesce(transfer_expires, '') as transfer_expires,
+            coalesce(transfer_amount, 0) as transfer_amount,
+            coalesce(transfer_note, '') as transfer_note,
+            coalesce(verify_attempts, 0) as verify_attempts,
+            coalesce(gateway_tx_id, '') as gateway_tx_id,
+            coalesce(gateway_status, '') as gateway_status,
+            coalesce(detail, '') as detail,
+            last_verify_at, last_recover_at, paid_at, updated_at
+     from shop_deposits where reference = $1 and provider = 'flutterwave'`,
+    [reference],
+  );
+  return rows[0] || null;
+}
+
+export async function ownedFlutterwaveDeposit(reference: string, userId: string) {
+  const clean = String(reference || "").trim();
+  if (!isFlutterwaveReference(clean) || !userId) return false;
+  const row = await loadDeposit(clean);
+  return !!row && row.provider === "flutterwave" && row.user_id === userId;
+}
+
+export async function readFlutterwaveTransfer(reference: string, userId: string): Promise<FlutterwaveTransferView> {
+  const clean = String(reference || "").trim();
+  if (!isFlutterwaveReference(clean) || !userId) return emptyTransfer("That payment was not found.");
+  const row = await loadTransfer(clean);
+  if (!row || row.user_id !== userId) return emptyTransfer("That payment was not found.");
+  return transferView(row, true);
+}
+
+export async function cancelFlutterwaveTransfer(reference: string, userId: string): Promise<FlutterwaveTransferView> {
+  const clean = String(reference || "").trim();
+  if (!isFlutterwaveReference(clean) || !userId) return emptyTransfer("That payment was not found.");
+  const sql = await getSql();
+  await sql.query(
+    `update shop_deposits set status = 'cancelled', detail = $3, updated_at = now()
+     where reference = $1 and user_id = $2 and provider = 'flutterwave' and status = 'awaiting'`,
+    [clean, userId, FLUTTERWAVE_CANCELLED],
+  );
+  const row = await loadTransfer(clean);
+  if (!row || row.user_id !== userId) return emptyTransfer("That payment was not found.");
+  return transferView(row, true);
+}
+
 export async function recoverFlutterwaveDeposits() {
   const cfg = readFlutterwaveEnv();
   if (!cfg.checkoutReady) return { checked: 0, credited: 0, held: 0 };
   const sql = await getSql();
   const rows = await sql.query<{ reference: string; gateway_tx_id: string }>(
     `select reference, gateway_tx_id from shop_deposits
-     where provider = 'flutterwave' and status in ('awaiting', 'pending_credit')
-     order by updated_at asc
-     limit 20`,
+     where provider = 'flutterwave'
+       and status in ('awaiting', 'pending_credit', 'needs_reconciliation')
+       and coalesce(verify_attempts, 0) < 20
+       and (last_recover_at is null or last_recover_at < now() - interval '90 seconds')
+     order by last_recover_at asc nulls first, updated_at asc
+     limit 8`,
   );
   let credited = 0;
   let held = 0;
@@ -582,6 +816,9 @@ export async function recoverFlutterwaveDeposits() {
     if (settled.applied) credited += 1;
     else if (settled.phase === "review" || settled.phase === "delayed" || settled.phase === "pending") held += 1;
   }
+  if (rows.length) {
+    console.error(`flutterwave endpoint=GET /v3/transactions/verify_by_reference status=recover checked=${rows.length} credited=${credited} held=${held}`);
+  }
   return { checked: rows.length, credited, held };
 }
 
@@ -589,4 +826,160 @@ export async function depositProvider(reference: string) {
   const sql = await getSql();
   const rows = await sql.query<{ provider: string }>("select provider from shop_deposits where reference = $1", [reference]);
   return rows[0]?.provider || "";
+}
+
+function maskAccount(account: string) {
+  const digits = String(account || "").replace(/\D/g, "");
+  if (digits.length < 4) return "";
+  return `${"•".repeat(Math.max(0, digits.length - 4))}${digits.slice(-4)}`;
+}
+
+function stamp(value: string | Date | null | undefined) {
+  if (!value) return "";
+  const date = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(date.getTime()) ? "" : date.toISOString();
+}
+
+export type FlutterwavePaymentRow = {
+  reference: string;
+  userId: string;
+  email: string;
+  customerName: string;
+  credit: number;
+  charge: number;
+  transferAmount: number;
+  status: string;
+  label: string;
+  gatewayTxId: string;
+  gatewayRef: string;
+  gatewayStatus: string;
+  paymentType: string;
+  bank: string;
+  accountHint: string;
+  detail: string;
+  verifyAttempts: number;
+  lastVerifyAt: string;
+  lastRecoverAt: string;
+  paidAt: string;
+  updatedAt: string;
+  webhookStatus: string;
+  webhookAt: string;
+  recovery: string;
+  ledgerAgrees: boolean;
+};
+
+/** Admin monitoring. Account numbers are masked. Does not credit a wallet. */
+export async function listFlutterwavePayments(query: string, filter: string) {
+  const sql = await getSql();
+  const [deposits, accounts, hooks, audits, balances, ledgerSums] = await Promise.all([
+    sql.query<TransferRow & { ledger_ref?: string }>(
+      `select reference, user_id, credit, charge, status, provider,
+              coalesce(transfer_account, '') as transfer_account,
+              coalesce(transfer_bank, '') as transfer_bank,
+              coalesce(transfer_account_name, '') as transfer_account_name,
+              coalesce(transfer_expires, '') as transfer_expires,
+              coalesce(transfer_amount, 0) as transfer_amount,
+              coalesce(transfer_note, '') as transfer_note,
+              coalesce(verify_attempts, 0) as verify_attempts,
+              coalesce(gateway_tx_id, '') as gateway_tx_id,
+              coalesce(gateway_ref, '') as gateway_ref,
+              coalesce(gateway_status, '') as gateway_status,
+              coalesce(payment_type, '') as payment_type,
+              coalesce(detail, '') as detail,
+              coalesce(ledger_ref, '') as ledger_ref,
+              last_verify_at, last_recover_at, paid_at, updated_at
+       from shop_deposits
+       where provider = 'flutterwave'
+       order by updated_at desc
+       limit 200`,
+    ),
+    sql.query<{ id: string; name: string; email: string }>(
+      `select person->>'id' as id, coalesce(person->>'name', '') as name, coalesce(person->>'email', '') as email
+       from shop_state, jsonb_array_elements(coalesce(doc::jsonb->'users', '[]'::jsonb)) person
+       where id = 'main'`,
+    ).catch(() => []),
+    sql.query<{ event_key: string; status: string; summary: string; error: string; duplicates: number; created_at: string }>(
+      `select event_key, status, summary, error, duplicates, created_at
+       from shop_webhook_events where provider = 'flutterwave' order by created_at desc limit 200`,
+    ).catch(() => []),
+    sql.query<{ target: string; created_at: string; action: string }>(
+      `select target, created_at, action from shop_admin_log
+       where action in ('flutterwave.reconcile', 'flutterwave.recover')
+       order by created_at desc limit 200`,
+    ).catch(() => []),
+    sql.query<{ user_id: string; balance: number }>("select user_id, balance from shop_balances").catch(() => []),
+    sql.query<{ user_id: string; total: number }>("select user_id, coalesce(sum(amount), 0)::int as total from shop_ledger group by user_id").catch(() => []),
+  ]);
+  const people = new Map(accounts.map((row) => [row.id, row]));
+  const balanceOf = new Map(balances.map((row) => [row.user_id, Number(row.balance) || 0]));
+  const ledgerOf = new Map(ledgerSums.map((row) => [row.user_id, Number(row.total) || 0]));
+  const needle = query.trim().toLowerCase();
+  const rows = deposits.map((row) => {
+    const person = people.get(row.user_id);
+    const hook = hooks.find((item) => item.event_key === row.reference);
+    const audit = audits.find((item) => item.target === row.reference || item.target.startsWith(`${row.reference} `));
+    const shown = transferCustomerStatus(row.status, row.transfer_expires || "");
+    const balance = balanceOf.get(row.user_id) || 0;
+    const ledger = ledgerOf.get(row.user_id) || 0;
+    return {
+      reference: row.reference,
+      userId: row.user_id,
+      email: person?.email || "",
+      customerName: person?.name || "",
+      credit: Number(row.credit) || 0,
+      charge: Number(row.charge) || 0,
+      transferAmount: Number(row.transfer_amount) || Number(row.charge) || 0,
+      status: row.status,
+      label: shown.label,
+      gatewayTxId: row.gateway_tx_id || "",
+      gatewayRef: row.gateway_ref || "",
+      gatewayStatus: row.gateway_status || "",
+      paymentType: row.payment_type || "",
+      bank: row.transfer_bank || "",
+      accountHint: maskAccount(row.transfer_account || ""),
+      detail: String(row.detail || "").slice(0, 180),
+      verifyAttempts: Number(row.verify_attempts) || 0,
+      lastVerifyAt: stamp(row.last_verify_at),
+      lastRecoverAt: stamp(row.last_recover_at),
+      paidAt: stamp(row.paid_at),
+      updatedAt: stamp(row.updated_at),
+      webhookStatus: hook?.status || "",
+      webhookAt: stamp(hook?.created_at),
+      recovery: audit ? `${audit.action} · ${stamp(audit.created_at)}` : "",
+      ledgerAgrees: balance === ledger,
+    } satisfies FlutterwavePaymentRow;
+  });
+  const matched = needle
+    ? rows.filter((row) => [row.reference, row.gatewayTxId, row.gatewayRef, row.email, row.userId, row.customerName].some((value) => value.toLowerCase().includes(needle)))
+    : rows;
+  const filtered = matched.filter((row) => {
+    if (filter === "successful") return row.status === "credited" || row.gatewayStatus === "successful";
+    if (filter === "pending") return row.status === "awaiting" || row.label === "Awaiting bank transfer" || row.label === "Payment processing";
+    if (filter === "failed") return row.status === "failed" || row.status === "needs_reconciliation" || row.gatewayStatus === "failed";
+    if (filter === "uncredited") return row.gatewayStatus === "successful" && row.status !== "credited";
+    if (filter === "recovered") return !!row.recovery;
+    if (filter === "webhook") return row.webhookStatus === "rejected" || row.webhookStatus === "failed";
+    return true;
+  });
+  const rejected = hooks.filter((item) => item.status === "rejected");
+  const duplicates = hooks.filter((item) => Number(item.duplicates) > 0);
+  return {
+    counts: {
+      pending: rows.filter((row) => row.status === "awaiting" || row.status === "pending_credit").length,
+      uncredited: rows.filter((row) => row.gatewayStatus === "successful" && row.status !== "credited").length,
+      failed: rows.filter((row) => row.status === "failed" || row.status === "needs_reconciliation").length,
+      rejectedWebhooks: rejected.length,
+      duplicateEvents: duplicates.length,
+      ledgerMismatches: new Set(rows.filter((row) => !row.ledgerAgrees).map((row) => row.userId)).size,
+    },
+    rows: filtered,
+    webhooks: hooks.slice(0, 40).map((item) => ({
+      eventKey: item.event_key,
+      status: item.status,
+      summary: item.summary,
+      error: item.error,
+      duplicates: Number(item.duplicates) || 0,
+      createdAt: stamp(item.created_at),
+    })),
+  };
 }

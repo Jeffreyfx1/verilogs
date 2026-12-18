@@ -4,9 +4,15 @@ import { getSql } from "@/lib/db";
 import { listDeposits, recoverUncreditedDeposits } from "@/lib/paystack-deposit.server";
 import {
   acceptFlutterwaveWebhook,
-  createFlutterwaveCheckout,
+  cancelFlutterwaveTransfer,
   clearFlutterwaveAuthCache,
+  createFlutterwaveBankTransfer,
+  createFlutterwaveCheckout,
+  listFlutterwavePayments,
+  ownedFlutterwaveDeposit,
   probeFlutterwaveAuth,
+  readFlutterwaveTransfer,
+  recoverFlutterwaveDeposits,
   setFlutterwaveFetcher,
   settleFlutterwaveDeposit,
   verifyAndSettleFlutterwave,
@@ -418,4 +424,243 @@ test("admin deposit list shows the mocked Flutterwave payment without card data"
   assert.equal(row?.currency, "NGN");
   assert.equal(row?.status, "credited");
   assert.equal(JSON.stringify(row).includes("553188"), false);
+});
+
+test("mocked bank transfer stores Flutterwave's account and does not credit", async () => {
+  useSandbox();
+  await seed("usr_bank", "ada@example.com");
+  let called = "";
+  setFlutterwaveFetcher(async (url, init) => {
+    called = url;
+    assert.equal(init.method, "POST");
+    assert.equal((init.headers as Record<string, string>).Authorization, `Bearer ${SECRET}`);
+    const body = JSON.parse(String(init.body));
+    assert.equal(body.currency, "NGN");
+    assert.equal(body.amount, 5000);
+    assert.equal(body.email, "ada@example.com");
+    assert.equal(body.fullname, "Ada Lovelace");
+    assert.equal(body.phone_number, "+2348031234567");
+    assert.equal(body.bank_transfer_options.expires, 3600);
+    assert.match(body.tx_ref, /^fw_[a-f0-9]{16,32}$/);
+    return new Response(JSON.stringify({
+      status: "success",
+      message: "Charge initiated",
+      meta: {
+        authorization: {
+          transfer_account: "0067100155",
+          account_number: "9999999999",
+          transfer_bank: "Mock Bank",
+          beneficiary: "Do Not Invent",
+          transfer_amount: 5000,
+          account_expiration: "2026-12-18 12:00:00",
+          transfer_note: "Pay VeriLogs",
+          transfer_reference: "TRF-MOCK",
+        },
+      },
+      data: { id: 9001, tx_ref: body.tx_ref, status: "pending" },
+    }), { status: 200 });
+  });
+  try {
+    const opened = await createFlutterwaveBankTransfer({
+      userId: "usr_bank", email: "ada@example.com", name: "Ada Lovelace", phone: "08031234567", credit: 5000, charge: 5000, productId: "",
+    });
+    assert.equal(called, "https://api.flutterwave.com/v3/charges?type=bank_transfer");
+    assert.equal(opened.error, "");
+    assert.equal(opened.account, "0067100155");
+    assert.equal(opened.accountName, "");
+    assert.equal(opened.bank, "Mock Bank");
+    assert.equal(opened.label, "Awaiting bank transfer");
+    assert.equal(await balance("usr_bank"), 0);
+    const hidden = await readFlutterwaveTransfer(opened.reference, "usr_other");
+    assert.equal(hidden.account, "");
+    assert.match(hidden.error, /not found/);
+    assert.equal(await ownedFlutterwaveDeposit(opened.reference, "usr_bank"), true);
+    assert.equal(await ownedFlutterwaveDeposit(opened.reference, "usr_other"), false);
+    const desk = await listFlutterwavePayments(opened.reference, "pending");
+    assert.equal(desk.rows.some((item) => item.reference === opened.reference), true);
+    assert.equal(JSON.stringify(desk).includes("0067100155"), false);
+    assert.match(desk.rows.find((item) => item.reference === opened.reference)?.accountHint || "", /0155$/);
+    const cancelled = await cancelFlutterwaveTransfer(opened.reference, "usr_bank");
+    assert.equal(cancelled.label, "Payment cancelled");
+    assert.equal(await balance("usr_bank"), 0);
+    setFlutterwaveFetcher(async () => new Response(JSON.stringify({ status: "error", message: "No transaction was found for this id" }), { status: 404 }));
+    const still = await verifyAndSettleFlutterwave({ txRef: opened.reference });
+    assert.equal(still.phase, "cancelled");
+    assert.equal(still.applied, false);
+    const sql = await getSql();
+    const row = await sql.query<{ status: string }>("select status from shop_deposits where reference = $1", [opened.reference]);
+    assert.equal(row[0]?.status, "cancelled");
+  } finally {
+    setFlutterwaveFetcher(null);
+  }
+});
+
+test("a bank transfer without an account is not invented and a live secret is not sent", async () => {
+  useSandbox();
+  await seed("usr_bank2", "ada@example.com");
+  setFlutterwaveFetcher(async () => new Response(JSON.stringify({
+    status: "success",
+    meta: { authorization: { transfer_bank: "Mock Bank", account_name: "Should Not Be Stored" } },
+  }), { status: 200 }));
+  try {
+    const missing = await createFlutterwaveBankTransfer({
+      userId: "usr_bank2", email: "ada@example.com", name: "Ada Lovelace", phone: "+2348031234567", credit: 2000, charge: 2000, productId: "",
+    });
+    assert.match(missing.error, /did not return a bank account/);
+    assert.equal(missing.account, "");
+    const sql = await getSql();
+    const row = await sql.query<{ status: string; transfer_account: string; transfer_account_name: string }>(
+      "select status, transfer_account, transfer_account_name from shop_deposits where reference = $1",
+      [missing.reference],
+    );
+    assert.equal(row[0]?.status, "failed");
+    assert.equal(row[0]?.transfer_account, "");
+    assert.equal(row[0]?.transfer_account_name, "");
+    assert.equal(await balance("usr_bank2"), 0);
+  } finally {
+    setFlutterwaveFetcher(null);
+  }
+  let calls = 0;
+  setFlutterwaveFetcher(async () => {
+    calls += 1;
+    throw new Error("must not call");
+  });
+  try {
+    const noPhone = await createFlutterwaveBankTransfer({
+      userId: "usr_bank2", email: "ada@example.com", name: "Ada", phone: "12", credit: 2000, charge: 2000, productId: "",
+    });
+    assert.match(noPhone.error, /phone/i);
+    assert.equal(noPhone.reference, "");
+    assert.equal(calls, 0);
+    process.env.FLW_SECRET_KEY = "FLWSECK-live-key";
+    const blocked = await createFlutterwaveBankTransfer({
+      userId: "usr_bank2", email: "ada@example.com", name: "Ada", phone: "08031234567", credit: 2000, charge: 2000, productId: "",
+    });
+    assert.match(blocked.error, /temporarily unavailable/);
+    assert.equal(calls, 0);
+    const skipped = await recoverFlutterwaveDeposits();
+    assert.equal(skipped.checked, 0);
+    assert.equal(calls, 0);
+  } finally {
+    setFlutterwaveFetcher(null);
+    useSandbox();
+  }
+});
+
+test("reconciliation, verify by reference, and a repeated check credit a bank transfer once", async () => {
+  useSandbox();
+  await seed("usr_rec", "ada@example.com");
+  const reference = "fw_777777777777777777777201";
+  const sql = await getSql();
+  await sql.query(
+    `insert into shop_deposits (reference, user_id, credit, charge, status, provider, currency, payment_type)
+     values ($1, 'usr_rec', 2000, 2000, 'awaiting', 'flutterwave', 'NGN', 'banktransfer')`,
+    [reference],
+  );
+  await sql.query(
+    `update shop_deposits set last_recover_at = now()
+     where provider = 'flutterwave' and reference <> $1
+       and status in ('awaiting', 'pending_credit', 'needs_reconciliation')`,
+    [reference],
+  );
+  await sql.query(
+    `insert into shop_deposits (reference, user_id, credit, charge, status, provider, paystack_status, paystack_amount, currency)
+     values ('vl_bank_hist', 'usr_rec', 900, 900, 'credited', 'paystack', 'success', 900, 'NGN')
+     on conflict (reference) do nothing`,
+  );
+  let hits = 0;
+  setFlutterwaveFetcher(async (url) => {
+    hits += 1;
+    const ref = new URL(url).searchParams.get("tx_ref") || "";
+    assert.equal(ref, reference);
+    return new Response(JSON.stringify({
+      status: "success",
+      data: {
+        id: 77, tx_ref: reference, amount: 2000, charged_amount: 2000, currency: "NGN", status: "successful",
+        payment_type: "banktransfer", customer: { email: "ada@example.com" }, meta: { user_id: "usr_rec" },
+      },
+    }), { status: 200 });
+  });
+  try {
+    const first = await recoverFlutterwaveDeposits();
+    assert.equal(first.credited, 1);
+    assert.equal(hits, 1);
+    const second = await recoverFlutterwaveDeposits();
+    assert.equal(second.checked, 0);
+    assert.equal(hits, 1);
+    const again = await verifyAndSettleFlutterwave({ txRef: reference, transactionId: "77" });
+    assert.equal(again.applied, false);
+    assert.equal(await balance("usr_rec"), 2000);
+    assert.deepEqual(await ledger("usr_rec"), [{ ref: `flutterwave:${reference}`, amount: 2000 }]);
+    const historical = await sql.query<{ status: string; paystack_amount: number }>("select status, paystack_amount from shop_deposits where reference = 'vl_bank_hist'");
+    assert.equal(historical[0]?.status, "credited");
+    assert.equal(Number(historical[0]?.paystack_amount), 900);
+    const unknown = await verifyAndSettleFlutterwave({ txRef: "fw_999999999999999999999201" });
+    assert.equal(unknown.applied, false);
+    assert.equal(unknown.phase, "review");
+  } finally {
+    setFlutterwaveFetcher(null);
+  }
+});
+
+test("a cancelled bank transfer is credited only after Flutterwave verifies the same payment", async () => {
+  useSandbox();
+  await seed("usr_late", "ada@example.com");
+  const reference = "fw_888888888888888888888201";
+  const sql = await getSql();
+  await sql.query(
+    `insert into shop_deposits (reference, user_id, credit, charge, status, provider, currency, payment_type, detail)
+     values ($1, 'usr_late', 1500, 1500, 'cancelled', 'flutterwave', 'NGN', 'banktransfer', 'Checkout was cancelled. Your wallet was not charged.')`,
+    [reference],
+  );
+  const wrongCustomer = await settleFlutterwaveDeposit(reference, tx({ id: "81", txRef: reference, amount: 1500, chargedAmount: 1500, metaUserId: "usr_someone", email: "other@example.com", paymentType: "banktransfer" }));
+  assert.equal(wrongCustomer.applied, false);
+  assert.equal(wrongCustomer.phase, "review");
+  const wrong = await settleFlutterwaveDeposit(reference, tx({ id: "81", txRef: reference, amount: 100, chargedAmount: 100, metaUserId: "usr_late", email: "ada@example.com", paymentType: "banktransfer" }));
+  assert.equal(wrong.applied, false);
+  assert.equal(wrong.phase, "review");
+  assert.equal(await balance("usr_late"), 0);
+  const paid = await settleFlutterwaveDeposit(reference, tx({ id: "81", txRef: reference, amount: 1500, chargedAmount: 1500, metaUserId: "usr_late", email: "ada@example.com", paymentType: "banktransfer" }));
+  assert.equal(paid.applied, true);
+  const replay = await settleFlutterwaveDeposit(reference, tx({ id: "81", txRef: reference, amount: 1500, chargedAmount: 1500, metaUserId: "usr_late", email: "ada@example.com", paymentType: "banktransfer" }));
+  assert.equal(replay.applied, false);
+  assert.equal(await balance("usr_late"), 1500);
+  assert.equal((await ledger("usr_late")).length, 1);
+});
+
+test("successful but uncredited Flutterwave rows stay visible to recovery and the admin desk", async () => {
+  useSandbox();
+  await seed("usr_open", "ada@example.com");
+  const reference = "fw_101010101010101010101201";
+  const sql = await getSql();
+  await sql.query(
+    `insert into shop_deposits (reference, user_id, credit, charge, status, provider, currency, gateway_status, gateway_tx_id, payment_type, transfer_account, transfer_bank)
+     values ($1, 'usr_open', 3000, 3000, 'needs_reconciliation', 'flutterwave', 'NGN', 'successful', '55', 'banktransfer', '0067100155', 'Mock Bank')`,
+    [reference],
+  );
+  const before = await listFlutterwavePayments("55", "uncredited");
+  const row = before.rows.find((item) => item.reference === reference);
+  assert.equal(row?.gatewayTxId, "55");
+  assert.equal(row?.email, "ada@example.com");
+  assert.equal(JSON.stringify(before).includes("0067100155"), false);
+  setFlutterwaveFetcher(async (url) => {
+    assert.match(url, /\/v3\/transactions\/55\/verify/);
+    return new Response(JSON.stringify({
+      status: "success",
+      data: {
+        id: 55, tx_ref: reference, amount: 3000, charged_amount: 3000, currency: "NGN", status: "successful",
+        payment_type: "banktransfer", customer: { email: "ada@example.com" }, meta: { user_id: "usr_open" },
+      },
+    }), { status: 200 });
+  });
+  try {
+    const settled = await verifyAndSettleFlutterwave({ txRef: reference, transactionId: "55" });
+    assert.equal(settled.applied, true);
+    assert.equal(await balance("usr_open"), 3000);
+    const after = await verifyAndSettleFlutterwave({ txRef: reference, transactionId: "55" });
+    assert.equal(after.applied, false);
+    assert.equal(await balance("usr_open"), 3000);
+  } finally {
+    setFlutterwaveFetcher(null);
+  }
 });

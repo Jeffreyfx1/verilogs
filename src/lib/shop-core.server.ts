@@ -401,6 +401,13 @@ export async function currentShop(): Promise<ApplyResult> {
   } catch (err) {
     console.error("paystack recover skipped", err instanceof Error ? err.message : err);
   }
+  try {
+    const { recoverFlutterwaveDeposits } = await import("@/lib/flutterwave.server");
+    const flutterwave = await recoverFlutterwaveDeposits();
+    if (flutterwave.credited > 0) doc = await overlayBalances(doc);
+  } catch (err) {
+    console.error("flutterwave recover skipped", err instanceof Error ? err.message : err);
+  }
   // The catalogue is public. A session-cookie failure must not hide it.
   let sessionUserId: string | null = null;
   let sessionDraft: Draft | null = null;
@@ -2088,13 +2095,56 @@ export async function startFlutterwave(amount: number, productId = "") {
   });
 }
 
+export async function startFlutterwaveTransfer(amount: number, productId = "") {
+  const n = Math.round(amount);
+  if (n < 100 || n > 500000) return { error: "Amount must be between ₦100 and ₦500,000.", reference: "", credit: 0, charge: 0, account: "", bank: "", accountName: "", transferAmount: 0, expiresAt: "", expiresMs: null, note: "", phase: "failed" as const, label: "Payment failed" };
+  const session = await readSession();
+  if (!session.userId) return { error: "Sign in first.", reference: "", credit: 0, charge: 0, account: "", bank: "", accountName: "", transferAmount: 0, expiresAt: "", expiresMs: null, note: "", phase: "failed" as const, label: "Payment failed" };
+  const doc = await loadLight();
+  const user = doc.users.find((item) => item.id === session.userId);
+  if (!user) return { error: "Sign in first.", reference: "", credit: 0, charge: 0, account: "", bank: "", accountName: "", transferAmount: 0, expiresAt: "", expiresMs: null, note: "", phase: "failed" as const, label: "Payment failed" };
+  if (!user.email) return { error: "Add an email to your account before paying with Flutterwave.", reference: "", credit: 0, charge: 0, account: "", bank: "", accountName: "", transferAmount: 0, expiresAt: "", expiresMs: null, note: "", phase: "failed" as const, label: "Payment failed" };
+  const quote = topupQuote(n, doc.settings);
+  if (quote.pay > 2000000) return { error: "That top up plus the site charge is too large.", reference: "", credit: 0, charge: 0, account: "", bank: "", accountName: "", transferAmount: 0, expiresAt: "", expiresMs: null, note: "", phase: "failed" as const, label: "Payment failed" };
+  const { createFlutterwaveBankTransfer } = await import("@/lib/flutterwave.server");
+  return createFlutterwaveBankTransfer({
+    userId: user.id,
+    email: user.email,
+    name: user.name || "",
+    phone: user.phone || "",
+    credit: quote.credit,
+    charge: quote.pay,
+    productId,
+  });
+}
+
+export async function openFlutterwaveTransfer(reference: string) {
+  const session = await readSession();
+  if (!session.userId) return { error: "Sign in first.", reference: "", credit: 0, charge: 0, account: "", bank: "", accountName: "", transferAmount: 0, expiresAt: "", expiresMs: null, note: "", phase: "failed" as const, label: "Payment failed" };
+  const { readFlutterwaveTransfer } = await import("@/lib/flutterwave.server");
+  return readFlutterwaveTransfer(reference, session.userId);
+}
+
+export async function cancelFlutterwaveTransferForSession(reference: string) {
+  const session = await readSession();
+  if (!session.userId) return { error: "Sign in first.", reference: "", credit: 0, charge: 0, account: "", bank: "", accountName: "", transferAmount: 0, expiresAt: "", expiresMs: null, note: "", phase: "failed" as const, label: "Payment failed" };
+  const { cancelFlutterwaveTransfer } = await import("@/lib/flutterwave.server");
+  return cancelFlutterwaveTransfer(reference, session.userId);
+}
+
 export async function creditFlutterwave(txRef: string, transactionId = "", expectedUserId?: string | null) {
   let expect = expectedUserId;
   if (expectedUserId === "session") {
     const session = await readSession();
     expect = session.userId || null;
   }
-  const { verifyAndSettleFlutterwave } = await import("@/lib/flutterwave.server");
+  const { verifyAndSettleFlutterwave, ownedFlutterwaveDeposit } = await import("@/lib/flutterwave.server");
+  if (expect) {
+    const owns = await ownedFlutterwaveDeposit(txRef, expect);
+    if (!owns) {
+      return { error: "That payment was not found.", message: "That payment was not found.", phase: "review" as const, credited: false, reference: txRef, amount: 0, balance: 0, currency: "NGN" as const, bought: false, orderId: "", state: null as Data | null };
+    }
+  }
   const settled = await verifyAndSettleFlutterwave({ txRef, transactionId });
   if (expect && settled.userId && expect !== settled.userId) {
     return { error: "This payment belongs to another account.", message: "This payment belongs to another account.", phase: settled.phase, credited: false, reference: settled.reference, amount: 0, balance: 0, currency: "NGN" as const, bought: false, orderId: "", state: null as Data | null };

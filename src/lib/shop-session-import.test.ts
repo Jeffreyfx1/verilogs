@@ -31,4 +31,10 @@ test("shop session calls keep the TanStack server cookie import", () => {
   assert.equal(wallet.includes("not connected"), false);
   assert.equal(wallet.includes("FLW_"), false);
   assert.match(wallet, /Wallet funding is temporarily unavailable/);
+  assert.match(wallet, /Generate bank account/);
+  assert.match(wallet, /I've made payment/);
+  const payments = readFileSync(new URL("../routes/admin/payments.tsx", import.meta.url), "utf8");
+  assert.equal(payments.includes("FLW_"), false);
+  assert.match(payments, /Verify payment/);
+  assert.match(payments, /createFileRoute\("\/admin\/payments"\)/);
 });

@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { Button, Field, inputClass } from "@/components/ui";
 import { naira, when } from "@/lib/money";
 import { topupQuote } from "@/lib/catalog";
-import { beginFlutterwave, confirmFlutterwave, confirmPaystack, hostStatus, pullShop, purchasePreview } from "@/lib/shop-fns";
+import { beginFlutterwave, beginFlutterwaveTransfer, cancelFlutterwaveTransfer, confirmFlutterwave, confirmPaystack, hostStatus, openFlutterwaveTransfer, pullShop, purchasePreview } from "@/lib/shop-fns";
 import { useStore, useUser } from "@/lib/store";
 import { trackCheckout, trackWalletDeposit } from "@/lib/tiktok-client";
 
@@ -12,6 +12,37 @@ export const Route = createFileRoute("/dashboard/wallet")({ component: WalletPag
 
 const FUNDING_UNAVAILABLE = "Wallet funding is temporarily unavailable. Please try again later.";
 const PRESETS = [1000, 2000, 5000, 10000, 20000, 50000];
+const TRANSFER_KEY = "vl_fw_bank";
+
+type TransferView = {
+  error: string;
+  reference: string;
+  credit: number;
+  charge: number;
+  account: string;
+  bank: string;
+  accountName: string;
+  transferAmount: number;
+  expiresAt: string;
+  expiresMs: number | null;
+  note: string;
+  phase: "awaiting" | "processing" | "successful" | "failed" | "expired" | "cancelled";
+  label: string;
+};
+
+function Countdown({ expiresMs }: { expiresMs: number | null }) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    if (!expiresMs) return;
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [expiresMs]);
+  if (!expiresMs) return <p className="text-sm text-muted">Flutterwave did not return an expiry time.</p>;
+  const left = Math.max(0, expiresMs - now);
+  const mins = Math.floor(left / 60000);
+  const secs = Math.floor((left % 60000) / 1000);
+  return <p className="text-sm font-semibold">{left === 0 ? "This account has expired." : `Time left ${mins}:${String(secs).padStart(2, "0")}`}</p>;
+}
 
 function WalletPage() {
   const user = useUser();
@@ -30,6 +61,51 @@ function WalletPage() {
   const [gatewayReady, setGatewayReady] = useState<boolean | null>(null);
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [transfer, setTransfer] = useState<TransferView | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const saved = window.sessionStorage.getItem(TRANSFER_KEY) || "";
+    if (!saved.startsWith("fw_")) return;
+    openFlutterwaveTransfer({ data: { reference: saved } })
+      .then((res) => {
+        if (res.error || !res.account || res.phase === "cancelled" || res.phase === "failed" || res.phase === "successful") {
+          window.sessionStorage.removeItem(TRANSFER_KEY);
+          return;
+        }
+        setTransfer(res);
+      })
+      .catch(() => undefined);
+  }, []);
+  useEffect(() => {
+    if (!transfer || transfer.phase !== "awaiting") return;
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [transfer?.reference, transfer?.phase]);
+  useEffect(() => {
+    if (!transfer || transfer.phase === "successful" || transfer.phase === "failed" || transfer.phase === "cancelled") return;
+    const id = window.setInterval(() => {
+      confirmFlutterwave({ data: { txRef: transfer.reference } })
+        .then(async (res) => {
+          if (res.state) adopt(res.state);
+          else if (res.credited) {
+            const fresh = await pullShop().catch(() => null);
+            if (fresh?.state) adopt(fresh.state);
+          }
+          setTransfer((current) => current ? {
+            ...current,
+            phase: res.phase === "credited" ? "successful" : res.phase === "failed" || res.phase === "cancelled" ? res.phase : current.phase,
+            label: res.phase === "credited" ? "Payment successful" : res.phase === "failed" ? "Payment failed" : res.phase === "cancelled" ? "Payment cancelled" : res.phase === "pending" || res.phase === "delayed" ? "Payment processing" : current.label,
+          } : current);
+          if (res.phase === "credited") {
+            window.sessionStorage.removeItem(TRANSFER_KEY);
+            toast.success(res.message || "Payment successful");
+          }
+        })
+        .catch(() => undefined);
+    }, 15000);
+    return () => window.clearInterval(id);
+  }, [transfer?.reference, transfer?.phase, adopt]);
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const due = Math.round(Number(params.get("amount")) || 0);
@@ -105,6 +181,9 @@ function WalletPage() {
   if (!user) return null;
   const value = custom ? Number(custom) : amount;
   const quote = topupQuote(Number.isFinite(value) ? value : 0, settings || { paystackPercent: 0, paystackFlat: 0 });
+  const shown = transfer && transfer.phase === "awaiting" && transfer.expiresMs !== null && transfer.expiresMs <= now
+    ? { ...transfer, phase: "expired" as const, label: "Payment expired" }
+    : transfer;
   const pay = async () => {
     setBusy(true);
     try {
@@ -118,6 +197,77 @@ function WalletPage() {
       toast.error("Could not start Flutterwave.");
     } finally {
       setBusy(false);
+    }
+  };
+  const generateAccount = async () => {
+    setBusy(true);
+    try {
+      const res = await beginFlutterwaveTransfer({ data: { amount: value, productId } });
+      if (res.error || !res.account) {
+        toast.error(res.error || "Flutterwave did not return a bank account.");
+        return;
+      }
+      window.sessionStorage.setItem(TRANSFER_KEY, res.reference);
+      setTransfer(res);
+    } catch {
+      toast.error("Could not generate a bank account.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const checkTransfer = async () => {
+    if (!transfer) return;
+    setChecking(true);
+    try {
+      const res = await confirmFlutterwave({ data: { txRef: transfer.reference } });
+      if (res.state) adopt(res.state);
+      else if (res.credited) {
+        const fresh = await pullShop().catch(() => null);
+        if (fresh?.state) adopt(fresh.state);
+      }
+      const phase = res.phase === "credited" ? "successful" : res.phase === "failed" || res.phase === "cancelled" ? res.phase : transfer.phase;
+      setTransfer({
+        ...transfer,
+        phase,
+        label: phase === "successful" ? "Payment successful" : phase === "failed" ? "Payment failed" : phase === "cancelled" ? "Payment cancelled" : res.phase === "pending" || res.phase === "delayed" ? "Payment processing" : transfer.label,
+      });
+      if (res.phase === "credited") {
+        window.sessionStorage.removeItem(TRANSFER_KEY);
+        toast.success(res.message || "Payment successful");
+      } else toast.message(res.message || res.error || "Payment is still pending.");
+    } catch {
+      toast.error("Could not confirm the Flutterwave payment.");
+    } finally {
+      setChecking(false);
+    }
+  };
+  const cancelTransfer = async () => {
+    if (!transfer) return;
+    setChecking(true);
+    try {
+      const res = await cancelFlutterwaveTransfer({ data: { reference: transfer.reference } });
+      if (res.phase === "successful") {
+        setTransfer(res);
+        window.sessionStorage.removeItem(TRANSFER_KEY);
+        toast.success("Payment successful");
+        return;
+      }
+      window.sessionStorage.removeItem(TRANSFER_KEY);
+      setTransfer(null);
+      toast.message(res.error || "Payment cancelled");
+    } catch {
+      toast.error("Could not cancel this payment.");
+    } finally {
+      setChecking(false);
+    }
+  };
+  const copyAccount = async () => {
+    if (!transfer?.account) return;
+    try {
+      await navigator.clipboard.writeText(transfer.account);
+      toast.success("Account number copied");
+    } catch {
+      toast.error("Could not copy the account number.");
     }
   };
   const payFromWallet = async () => {
@@ -165,26 +315,55 @@ function WalletPage() {
     <div className="grid gap-4 lg:grid-cols-2">
       <section className="rounded-card border border-line bg-card p-5 shadow-card">
         <h1 className="text-2xl font-extrabold">{item ? "Pay for this number" : "Fund wallet"}</h1>
-        <p className="mt-1 text-sm text-muted">Balance {naira(user.balance)}. Flutterwave adds the wallet amount after the charge is verified. The site charge is not added to the wallet. Older Paystack top-ups stay in this history.</p>
+        <p className="mt-1 text-sm text-muted">Balance {naira(user.balance)}. Transfer the exact amount into the temporary account. VeriLogs credits your wallet only after Flutterwave confirms the payment.</p>
         {notice ? <p className="mt-3 rounded-xl border border-line bg-paper px-3 py-2 text-sm">{notice}</p> : null}
-        <div className="preset-grid mt-4 grid grid-cols-3 gap-2">
-          {PRESETS.map((n) => (
-            <button key={n} type="button" onClick={() => { setAmount(n); setCustom(""); }} className={`min-h-11 rounded-xl border px-2 py-3 text-sm font-semibold ${!custom && amount === n ? "border-primary bg-paper text-primary" : "border-line"}`}>
-              {naira(n)}
-            </button>
-          ))}
-        </div>
-        <div className="mt-4">
-          <Field label="Custom amount" hint="Between ₦100 and ₦500,000">
-            <input className={inputClass} inputMode="numeric" value={custom} onChange={(e) => setCustom(e.target.value.replace(/[^\d]/g, ""))} placeholder="Other amount" />
-          </Field>
-        </div>
-        <Button className="mt-4 w-full" busy={busy} disabled={gatewayReady !== true} onClick={() => void pay()}>
-          {busy ? "Opening Flutterwave…" : item ? `Pay ${naira(quote.pay)} for this number` : `Pay ${naira(quote.pay)} with Flutterwave`}
-        </Button>
-        {quote.fee > 0 ? <p className="mt-2 text-sm text-muted">Wallet receives {naira(quote.credit)}. Site charge {naira(quote.fee)}.</p> : null}
-        <p className="mt-2 text-sm text-muted">You pay on Flutterwave’s page. Card numbers are not entered on VeriLogs. NGN card, bank transfer and USSD appear when your Flutterwave account has them enabled.</p>
-        {gatewayReady === false ? <p className="mt-3 text-sm text-muted">{FUNDING_UNAVAILABLE}</p> : null}
+        {shown && shown.account ? (
+          <div className="mt-4 rounded-xl border border-line bg-paper p-4">
+            <p className="text-xs font-semibold uppercase tracking-wide text-muted">Bank transfer</p>
+            <p className="mt-2 text-sm font-semibold">{shown.label}</p>
+            <p className="mt-3 text-sm text-muted">Amount to transfer</p>
+            <p className="text-2xl font-extrabold">{naira(shown.transferAmount || shown.charge)}</p>
+            <p className="mt-3 text-sm text-muted">Bank</p>
+            <p className="font-semibold">{shown.bank}</p>
+            <p className="mt-3 text-sm text-muted">Account number</p>
+            <p className="font-mono text-xl font-extrabold tracking-wide">{shown.account}</p>
+            {shown.accountName ? <p className="mt-2 text-sm">Account name: <span className="font-semibold">{shown.accountName}</span></p> : null}
+            <p className="mt-3 text-sm text-muted">Reference</p>
+            <p className="break-all font-mono text-sm">{shown.reference}</p>
+            {shown.expiresAt ? <p className="mt-3 text-sm text-muted">Expires {shown.expiresAt}</p> : null}
+            <div className="mt-1"><Countdown expiresMs={shown.expiresMs} /></div>
+            {shown.note ? <p className="mt-2 text-sm text-muted">{shown.note}</p> : null}
+            <div className="mt-4 grid gap-2 sm:grid-cols-3">
+              <Button type="button" tone="soft" onClick={() => void copyAccount()}>Copy account number</Button>
+              <Button type="button" busy={checking} onClick={() => void checkTransfer()}>{checking ? "Checking…" : "I've made payment"}</Button>
+              <Button type="button" tone="soft" disabled={checking} onClick={() => void cancelTransfer()}>Cancel payment</Button>
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="preset-grid mt-4 grid grid-cols-3 gap-2">
+              {PRESETS.map((n) => (
+                <button key={n} type="button" onClick={() => { setAmount(n); setCustom(""); }} className={`min-h-11 rounded-xl border px-2 py-3 text-sm font-semibold ${!custom && amount === n ? "border-primary bg-paper text-primary" : "border-line"}`}>
+                  {naira(n)}
+                </button>
+              ))}
+            </div>
+            <div className="mt-4">
+              <Field label="Custom amount" hint="Between ₦100 and ₦500,000">
+                <input className={inputClass} inputMode="numeric" value={custom} onChange={(e) => setCustom(e.target.value.replace(/[^\d]/g, ""))} placeholder="Other amount" />
+              </Field>
+            </div>
+            <Button className="mt-4 w-full" busy={busy} disabled={gatewayReady !== true} onClick={() => void generateAccount()}>
+              {busy ? "Generating account…" : "Generate bank account"}
+            </Button>
+            <Button className="mt-2 w-full" tone="soft" busy={busy} disabled={gatewayReady !== true} onClick={() => void pay()}>
+              {item ? `Pay ${naira(quote.pay)} on Flutterwave` : `Card or USSD on Flutterwave`}
+            </Button>
+            {quote.fee > 0 ? <p className="mt-2 text-sm text-muted">Wallet receives {naira(quote.credit)}. Site charge {naira(quote.fee)}.</p> : null}
+            <p className="mt-2 text-sm text-muted">Bank transfer stays on this page. Card and USSD open Flutterwave’s hosted page. Card numbers are not entered on VeriLogs.</p>
+            {gatewayReady === false ? <p className="mt-3 text-sm text-muted">{FUNDING_UNAVAILABLE}</p> : null}
+          </>
+        )}
       </section>
       <section className="rounded-card border border-line bg-card p-5 shadow-card">
         <h2 className="font-bold">Top up history</h2>

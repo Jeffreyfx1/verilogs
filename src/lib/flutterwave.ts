@@ -11,6 +11,7 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 
 export const FLUTTERWAVE_PAYMENTS_URL = "https://api.flutterwave.com/v3/payments";
+export const FLUTTERWAVE_BANK_TRANSFER_URL = "https://api.flutterwave.com/v3/charges?type=bank_transfer";
 export const FLUTTERWAVE_AUTH_URL = "https://api.flutterwave.com/v3/transactions?from=2020-01-01&to=2020-01-02&page=1";
 export const FLUTTERWAVE_CHECKOUT_HOST = "checkout.flutterwave.com";
 
@@ -351,4 +352,87 @@ export function flutterwaveWebhookHttp(input: { signatureOk: boolean; event: str
   if (input.event && input.event !== "charge.completed") return 200;
   if (input.phase === "pending" || input.phase === "delayed") return 503;
   return 200;
+}
+
+/** Formats a stored Nigerian number for the bank-transfer charge. Does not invent digits. */
+export function flutterwavePhone(value: string) {
+  const raw = String(value || "").replace(/[^\d+]/g, "");
+  if (/^\+\d{8,16}$/.test(raw)) return raw;
+  if (/^234\d{10}$/.test(raw)) return `+${raw}`;
+  if (/^0\d{10}$/.test(raw)) return `+234${raw.slice(1)}`;
+  return "";
+}
+
+export function flutterwaveFullName(value: string) {
+  const name = String(value || "").replace(/\s+/g, " ").trim().slice(0, 120);
+  return name.length >= 2 ? name : "";
+}
+
+export type BankTransferDetails = {
+  account: string;
+  bank: string;
+  accountName: string;
+  amount: number | null;
+  expiresAt: string;
+  note: string;
+  transferReference: string;
+  transactionId: string;
+};
+
+function authBag(body: unknown) {
+  if (!body || typeof body !== "object") return null;
+  const root = body as { status?: unknown; data?: unknown; meta?: unknown };
+  const data = root.data && typeof root.data === "object" ? root.data as Record<string, unknown> : {};
+  const meta = (root.meta && typeof root.meta === "object" ? root.meta : data.meta) as Record<string, unknown> | undefined;
+  const authorization = meta && typeof meta === "object" && meta.authorization && typeof meta.authorization === "object"
+    ? meta.authorization as Record<string, unknown>
+    : null;
+  return { status: String(root.status || "").trim().toLowerCase(), data, authorization };
+}
+
+/** Reads only account details Flutterwave returned. Missing fields stay blank. */
+export function readBankTransferCharge(body: unknown): { ok: boolean; details: BankTransferDetails | null } {
+  const parsed = authBag(body);
+  if (!parsed || parsed.status !== "success" || !parsed.authorization) return { ok: false, details: null };
+  const auth = parsed.authorization;
+  const account = String(auth.transfer_account || "").replace(/\D/g, "");
+  const bank = String(auth.transfer_bank || "").trim().slice(0, 80);
+  if (account.length < 6 || account.length > 20 || !bank) return { ok: false, details: null };
+  const accountName = String(auth.account_name || auth.accountname || auth.beneficiary_name || "").trim().slice(0, 120);
+  const amount = nairaKobo(auth.transfer_amount);
+  const expiresAt = String(auth.account_expiration || "").trim().slice(0, 40);
+  return {
+    ok: true,
+    details: {
+      account,
+      bank,
+      accountName,
+      amount: amount === null ? null : amount / 100,
+      expiresAt,
+      note: String(auth.transfer_note || "").trim().slice(0, 180),
+      transferReference: String(auth.transfer_reference || "").trim().slice(0, 80),
+      transactionId: isFlutterwaveTransactionId(String(parsed.data.id ?? "")) ? String(parsed.data.id) : "",
+    },
+  };
+}
+
+/** Flutterwave sends "YYYY-MM-DD HH:mm:ss" with no zone. The clock time is kept as UTC milliseconds for a countdown. */
+export function parseFlutterwaveExpiry(value: string) {
+  const match = String(value || "").trim().match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})$/);
+  if (!match) return null;
+  const ms = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), Number(match[4]), Number(match[5]), Number(match[6]));
+  return Number.isFinite(ms) ? ms : null;
+}
+
+export type TransferPhase = "awaiting" | "processing" | "successful" | "failed" | "expired" | "cancelled";
+
+export function transferCustomerStatus(status: string, expiresAt: string, now = Date.now()): { phase: TransferPhase; label: string } {
+  if (status === "credited") return { phase: "successful", label: "Payment successful" };
+  if (status === "failed") return { phase: "failed", label: "Payment failed" };
+  if (status === "cancelled") return { phase: "cancelled", label: "Payment cancelled" };
+  if (status === "pending_credit") return { phase: "processing", label: "Payment processing" };
+  const expires = parseFlutterwaveExpiry(expiresAt);
+  if (status === "awaiting" && expires !== null && expires <= now) return { phase: "expired", label: "Payment expired" };
+  if (status === "awaiting") return { phase: "awaiting", label: "Awaiting bank transfer" };
+  return { phase: "processing", label: "Payment processing" };
 }

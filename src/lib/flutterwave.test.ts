@@ -15,6 +15,11 @@ import {
   readFlutterwaveEnv,
   readFlutterwaveWebhook,
   readSafeTransaction,
+  readBankTransferCharge,
+  flutterwavePhone,
+  flutterwaveFullName,
+  parseFlutterwaveExpiry,
+  transferCustomerStatus,
   sameNaira,
   verifyFlutterwaveWebhook,
 } from "@/lib/flutterwave";
@@ -151,4 +156,51 @@ test("invalid webhook signatures are not acknowledged as success", () => {
   assert.equal(flutterwaveWebhookHttp({ signatureOk: true, event: "transfer.completed", phase: "ignored" }), 200);
   assert.equal(flutterwaveWebhookHttp({ signatureOk: true, event: "charge.completed", phase: "pending" }), 503);
   assert.equal(flutterwaveWebhookHttp({ signatureOk: true, event: "charge.completed", phase: "failed" }), 200);
+});
+
+test("bank transfer details are taken only from Flutterwave fields", () => {
+  assert.equal(flutterwavePhone("08031234567"), "+2348031234567");
+  assert.equal(flutterwavePhone("+2348031234567"), "+2348031234567");
+  assert.equal(flutterwavePhone("2348031234567"), "+2348031234567");
+  assert.equal(flutterwavePhone("12345"), "");
+  assert.equal(flutterwavePhone(""), "");
+  assert.equal(flutterwaveFullName(" Ada "), "Ada");
+  assert.equal(flutterwaveFullName("A"), "");
+  const parsed = readBankTransferCharge({
+    status: "success",
+    meta: {
+      authorization: {
+        transfer_account: "0067100155",
+        account_number: "9999999999",
+        transfer_bank: "Mock Bank",
+        beneficiary: "Do Not Invent",
+        transfer_amount: "5000",
+        account_expiration: "2026-12-18 12:00:00",
+        transfer_note: "Pay VeriLogs",
+        transfer_reference: "TRF-MOCK",
+      },
+    },
+    data: { id: 9001 },
+  });
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.details?.account, "0067100155");
+  assert.equal(parsed.details?.accountName, "");
+  assert.equal(parsed.details?.bank, "Mock Bank");
+  assert.equal(parsed.details?.amount, 5000);
+  assert.equal(parsed.details?.expiresAt, "2026-12-18 12:00:00");
+  assert.equal(readBankTransferCharge({ status: "success", meta: { authorization: { transfer_bank: "Mock Bank" } } }).ok, false);
+  assert.equal(readBankTransferCharge({ status: "error" }).details, null);
+  const named = readBankTransferCharge({
+    status: "success",
+    meta: { authorization: { transfer_account: "0123456789", transfer_bank: "Test Bank", account_name: "VeriLogs Checkout" } },
+  });
+  assert.equal(named.details?.accountName, "VeriLogs Checkout");
+  assert.equal(parseFlutterwaveExpiry(""), null);
+  assert.equal(parseFlutterwaveExpiry("2026-12-18 12:00:00"), Date.UTC(2026, 11, 18, 12, 0, 0));
+  assert.deepEqual(transferCustomerStatus("awaiting", "2020-01-01 00:00:00", Date.UTC(2026, 0, 1)), { phase: "expired", label: "Payment expired" });
+  assert.deepEqual(transferCustomerStatus("awaiting", "2099-01-01 00:00:00", Date.UTC(2026, 0, 1)), { phase: "awaiting", label: "Awaiting bank transfer" });
+  assert.deepEqual(transferCustomerStatus("credited", ""), { phase: "successful", label: "Payment successful" });
+  assert.deepEqual(transferCustomerStatus("cancelled", ""), { phase: "cancelled", label: "Payment cancelled" });
+  assert.deepEqual(transferCustomerStatus("failed", ""), { phase: "failed", label: "Payment failed" });
+  assert.deepEqual(transferCustomerStatus("pending_credit", ""), { phase: "processing", label: "Payment processing" });
 });
