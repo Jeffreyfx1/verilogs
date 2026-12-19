@@ -87,6 +87,45 @@ export const adminHostStatus = createServerFn({ method: "GET" }).handler(async (
   return adminIntegrationStatus();
 });
 
+export const beginPayscribe = createServerFn({ method: "POST" })
+  .validator((input: { amount: number; productId?: string }) => ({ amount: Number(input?.amount), productId: String(input?.productId || "") }))
+  .handler(async ({ data }) => {
+    const { startPayscribe } = await core();
+    return startPayscribe(data.amount, data.productId);
+  });
+
+export const beginPayscribeTransfer = createServerFn({ method: "POST" })
+  .validator((input: { amount: number; productId?: string }) => ({ amount: Number(input?.amount), productId: String(input?.productId || "") }))
+  .handler(async ({ data }) => {
+    const { startPayscribeTransfer } = await core();
+    return startPayscribeTransfer(data.amount, data.productId);
+  });
+
+export const openPayscribeTransfer = createServerFn({ method: "POST" })
+  .validator((input: { reference?: string }) => ({ reference: String(input?.reference || "").slice(0, 80) }))
+  .handler(async ({ data }) => {
+    const { openPayscribeTransfer } = await core();
+    return openPayscribeTransfer(data.reference);
+  });
+
+export const cancelPayscribeTransfer = createServerFn({ method: "POST" })
+  .validator((input: { reference?: string }) => ({ reference: String(input?.reference || "").slice(0, 80) }))
+  .handler(async ({ data }) => {
+    const { cancelPayscribeTransferForSession } = await core();
+    return cancelPayscribeTransferForSession(data.reference);
+  });
+
+export const confirmPayscribe = createServerFn({ method: "POST" })
+  .validator((input: { reference?: string; transactionId?: string }) => ({
+    reference: String(input?.reference || "").slice(0, 80),
+    transactionId: String(input?.transactionId || "").replace(/[^\w-]/g, "").slice(0, 80),
+  }))
+  .handler(async ({ data }) => {
+    if (!data.reference) return { error: "Missing payment reference.", message: "Missing payment reference.", phase: "review" as const, credited: false, reference: "", amount: 0, balance: 0, currency: "NGN" as const, bought: false, orderId: "", state: null };
+    const { creditPayscribe } = await core();
+    return creditPayscribe(data.reference, data.transactionId, "session");
+  });
+
 export const beginFlutterwave = createServerFn({ method: "POST" })
   .validator((input: { amount: number; productId?: string }) => ({ amount: Number(input?.amount), productId: String(input?.productId || "") }))
   .handler(async ({ data }) => {
@@ -126,10 +165,28 @@ export const paymentDesk = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const { adminContext } = await core();
     const admin = await adminContext();
-    const empty = { counts: { pending: 0, uncredited: 0, failed: 0, rejectedWebhooks: 0, duplicateEvents: 0, ledgerMismatches: 0 }, rows: [] as Awaited<ReturnType<typeof import("@/lib/flutterwave.server").listFlutterwavePayments>>["rows"], webhooks: [] as Awaited<ReturnType<typeof import("@/lib/flutterwave.server").listFlutterwavePayments>>["webhooks"] };
+    const empty = { counts: { pending: 0, uncredited: 0, failed: 0, rejectedWebhooks: 0, duplicateEvents: 0, ledgerMismatches: 0 }, rows: [] as (Awaited<ReturnType<typeof import("@/lib/flutterwave.server").listFlutterwavePayments>>["rows"][number] & { provider: string })[], webhooks: [] as Awaited<ReturnType<typeof import("@/lib/flutterwave.server").listFlutterwavePayments>>["webhooks"] };
     if (!admin) return { error: "Only an admin can do that.", ...empty };
     const { listFlutterwavePayments } = await import("@/lib/flutterwave.server");
-    return { error: null as string | null, ...(await listFlutterwavePayments(data.query, data.filter)) };
+    const { listPayscribePayments } = await import("@/lib/payscribe.server");
+    const [flutterwave, payscribe] = await Promise.all([
+      listFlutterwavePayments(data.query, data.filter),
+      listPayscribePayments(data.query, data.filter),
+    ]);
+    const count = (key: "pending" | "uncredited" | "failed" | "rejectedWebhooks" | "duplicateEvents" | "ledgerMismatches") => (flutterwave.counts[key] || 0) + (payscribe.counts[key] || 0);
+    return {
+      error: null as string | null,
+      counts: {
+        pending: count("pending"),
+        uncredited: count("uncredited"),
+        failed: count("failed"),
+        rejectedWebhooks: count("rejectedWebhooks"),
+        duplicateEvents: count("duplicateEvents"),
+        ledgerMismatches: count("ledgerMismatches"),
+      },
+      rows: [...payscribe.rows, ...flutterwave.rows.map((row) => ({ ...row, provider: "Flutterwave" }))],
+      webhooks: [...payscribe.webhooks, ...flutterwave.webhooks],
+    };
   });
 
 export const confirmFlutterwave = createServerFn({ method: "POST" })

@@ -1,0 +1,86 @@
+import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
+import test from "node:test";
+import {
+  activeDepositProvider,
+  hostedPayscribeUrl,
+  payscribeOutboundSecret,
+  payscribePhone,
+  readPayscribeAccount,
+  readPayscribeCheckout,
+  readPayscribeEnv,
+  readPayscribeVerification,
+  verifyPayscribeWebhook,
+} from "@/lib/payscribe";
+
+test("sandbox and live secrets stay on the matching host", () => {
+  const sandboxLive = readPayscribeEnv({ PAYSCRIBE_ENV: "sandbox", PAYSCRIBE_SECRET_KEY: "ps_sk_live_blocked" });
+  assert.equal(sandboxLive.checkoutReady, false);
+  assert.equal(sandboxLive.baseUrl, "https://sandbox.payscribe.ng/api/v1/");
+  assert.equal(payscribeOutboundSecret({ PAYSCRIBE_ENV: "sandbox", PAYSCRIBE_SECRET_KEY: "ps_sk_live_blocked" }), "");
+  const liveTest = readPayscribeEnv({ PAYSCRIBE_ENV: "live", PAYSCRIBE_SECRET_KEY: "sk_test_blocked" });
+  assert.equal(liveTest.checkoutReady, false);
+  assert.equal(payscribeOutboundSecret({ PAYSCRIBE_ENV: "live", PAYSCRIBE_SECRET_KEY: "sk_test_blocked" }), "");
+  const sandbox = readPayscribeEnv({ PAYSCRIBE_ENV: "sandbox", PAYSCRIBE_SECRET_KEY: "ps_sk_test_ok", PAYSCRIBE_SIGNING_SECRET: "do-not-send" });
+  assert.equal(sandbox.checkoutReady, true);
+  assert.equal(sandbox.signingSecretSet, true);
+  assert.equal(payscribeOutboundSecret({ PAYSCRIBE_ENV: "sandbox", PAYSCRIBE_SECRET_KEY: "ps_sk_test_ok", PAYSCRIBE_SIGNING_SECRET: "do-not-send" }), "ps_sk_test_ok");
+  const unknown = payscribeOutboundSecret({ PAYSCRIBE_ENV: "sandbox", PAYSCRIBE_SECRET_KEY: "merchant-key" });
+  assert.equal(unknown, "merchant-key");
+  assert.equal(readPayscribeEnv({ PAYSCRIBE_ENV: "live", PAYSCRIBE_SECRET_KEY: "merchant-key" }).baseUrl, "https://api.payscribe.ng/api/v1/");
+  assert.equal(activeDepositProvider({}), "payscribe");
+  assert.equal(activeDepositProvider({ ACTIVE_DEPOSIT_PROVIDER: "flutterwave" }), "flutterwave");
+  assert.equal(activeDepositProvider({ ACTIVE_DEPOSIT_PROVIDER: "other" }), "payscribe");
+});
+
+test("phone and account parsers do not invent values", () => {
+  assert.equal(payscribePhone("08031234567"), "08031234567");
+  assert.equal(payscribePhone("2348031234567"), "+2348031234567");
+  assert.equal(payscribePhone("+2348031234567"), "+2348031234567");
+  assert.equal(payscribePhone("12345"), "");
+  const missing = readPayscribeAccount({ data: { details: { account: { bank_name: "Mock Bank", account_name: "Should Not Appear" } } } });
+  assert.equal(missing.ok, false);
+  assert.equal(missing.details, null);
+  const present = readPayscribeAccount({
+    data: { details: { account: { account_number: "0123456789", bank_name: "Mock Bank", account_name: "VERILOGS" }, expiry_date: "2026-12-20 01:00:00", trans_id: "txn_1" } },
+  });
+  assert.equal(present.details?.account, "0123456789");
+  assert.equal(present.details?.bank, "Mock Bank");
+  assert.equal(present.details?.accountName, "VERILOGS");
+  assert.equal(present.details?.expiresAt, "2026-12-20 01:00:00");
+  assert.equal(readPayscribeAccount({ data: { number: "0123456789", bank_name: "Mock Bank" } }).ok, false);
+});
+
+test("hosted checkout accepts only checkout.payscribe.co", () => {
+  assert.equal(hostedPayscribeUrl("https://checkout.payscribe.co/pay/tok"), "https://checkout.payscribe.co/pay/tok");
+  assert.equal(hostedPayscribeUrl("http://checkout.payscribe.co/pay/tok"), "");
+  assert.equal(hostedPayscribeUrl("https://evil.example/checkout.payscribe.co"), "");
+  assert.equal(readPayscribeCheckout({ data: { token: "tok", canvas_url: "https://checkout.payscribe.co/pay/tok" } })?.url, "https://checkout.payscribe.co/pay/tok");
+  assert.equal(readPayscribeCheckout({ data: { token: "tok", canvas_url: "https://checkout.flutterwave.com/pay/tok" } }), null);
+});
+
+test("webhook signatures and requery states fail closed", () => {
+  const raw = JSON.stringify({ event_type: "accounts.payment.status", ref: "ps_aaaaaaaaaaaaaaaaaaaaaaaa", trans_id: "txn_1" });
+  const secret = "ps_sk_test_hook";
+  const good = createHmac("sha256", secret).update(raw).digest("hex");
+  assert.equal(verifyPayscribeWebhook(raw, good, [secret]), true);
+  assert.equal(verifyPayscribeWebhook(raw, "ab".repeat(32), [secret]), false);
+  const stale = String(Math.floor(Date.now() / 1000) - 400);
+  const stamped = createHmac("sha256", secret).update(`${stale}.${raw}`).digest("hex");
+  assert.equal(verifyPayscribeWebhook(raw, stamped, [secret], stale), false);
+  assert.equal(verifyPayscribeWebhook(raw, good, [secret], stale), false);
+  const fresh = String(Math.floor(Date.now() / 1000));
+  const freshSig = createHmac("sha256", secret).update(`${fresh}.${raw}`).digest("hex");
+  assert.equal(verifyPayscribeWebhook(raw, freshSig, [secret], fresh), true);
+  const pending = readPayscribeVerification(201, { status: true, data: { status: "success", amount: 1000 } });
+  assert.equal(pending.state, "pending");
+  const success = readPayscribeVerification(200, { status: true, status_code: 200, data: { status: "success", amount: 1000, currency: "NGN", trans_id: "txn_1", ref: "ps_aaaaaaaaaaaaaaaaaaaaaaaa" } });
+  assert.equal(success.state, "success");
+  assert.equal(success.tx?.amount, 1000);
+  const bare = readPayscribeVerification(200, { status: true, data: { status: "success", currency: "NGN" } });
+  assert.equal(bare.tx?.amount, null);
+  assert.equal(readPayscribeVerification(200, { data: { status: "mystery", amount: 10 } }).state, "pending");
+  assert.equal(readPayscribeVerification(404, {}).state, "not_found");
+  assert.equal(readPayscribeVerification(401, {}).state, "unavailable");
+  assert.equal(readPayscribeVerification(500, {}).state, "unavailable");
+});

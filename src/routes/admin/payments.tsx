@@ -42,7 +42,7 @@ function PaymentsPage() {
     reconcileDeposit({ data: { reference, mode: "check", reason: "" } })
       .then((res) => {
         if (res.error) toast.error(res.error);
-        else toast.success(res.status ? `Flutterwave status: ${res.status}` : "Checked with Flutterwave");
+        else toast.success(res.status ? `${desk?.rows.find((item) => item.reference === reference)?.provider || "Provider"} status: ${res.status}` : "Checked with the payment provider");
         load();
       })
       .catch(() => toast.error("Could not verify that payment."))
@@ -54,7 +54,7 @@ function PaymentsPage() {
     <div className="space-y-4">
       <div>
         <h1 className="text-2xl font-extrabold">Payment verification and recovery</h1>
-        <p className="mt-1 max-w-2xl text-sm text-muted">Verify a Flutterwave payment against the original VeriLogs deposit. A wallet is credited only when Flutterwave confirms the same reference, customer, amount and naira currency. An unknown reference is not credited.</p>
+        <p className="mt-1 max-w-2xl text-sm text-muted">Verify a Payscribe or earlier Flutterwave payment against the original VeriLogs deposit. A wallet is credited only when the provider confirms the same reference, customer, amount and naira currency. An unknown reference is not credited. Payscribe payments cannot be marked paid by hand.</p>
       </div>
       <div className="grid gap-2 sm:grid-cols-3 lg:grid-cols-6">
         <Stat label="Pending" value={counts?.pending ?? 0} />
@@ -85,10 +85,10 @@ function PaymentsPage() {
             </div>
             <div className="mt-3 grid gap-1 text-sm sm:grid-cols-2">
               <div>Amount: <span className="font-bold">{naira(row.credit)}</span> · Charge {naira(row.charge)}</div>
-              <div>Provider: <span className="font-bold">Flutterwave</span> · {row.paymentType || "not stored"}</div>
+              <div>Provider: <span className="font-bold">{row.provider || "Payment"}</span> · {row.paymentType || "not stored"}</div>
               <div>Reference: <span className="break-all font-mono text-xs">{row.reference}</span></div>
-              <div>Flutterwave ID: <span className="font-bold">{row.gatewayTxId || "Not stored yet"}</span></div>
-              <div>Flutterwave reference: <span className="break-all font-bold">{row.gatewayRef || "Not stored yet"}</span></div>
+              <div>Transaction ID: <span className="font-bold">{row.gatewayTxId || "Not stored yet"}</span></div>
+              <div>Provider reference: <span className="break-all font-bold">{row.gatewayRef || "Not stored yet"}</span></div>
               <div>Payment status: <span className="font-bold">{row.gatewayStatus || "not verified"}</span></div>
               <div>Wallet credit: <span className="font-bold">{row.status}</span></div>
               <div>Webhook: <span className="font-bold">{row.webhookStatus || "None"}{row.webhookAt ? ` · ${when(row.webhookAt)}` : ""}</span></div>
@@ -101,7 +101,7 @@ function PaymentsPage() {
             {row.recovery ? <p className="mt-1 text-xs text-muted">Recovery: {row.recovery}</p> : null}
           </article>
         ))}
-        {desk && !desk.rows.length ? <p className="text-sm text-muted">No Flutterwave payments match that search.</p> : null}
+        {desk && !desk.rows.length ? <p className="text-sm text-muted">No payments match that search.</p> : null}
       </div>
       <section className="rounded-card border border-line bg-card p-4 shadow-card">
         <h2 className="font-bold">Webhook attempts</h2>
@@ -113,7 +113,7 @@ function PaymentsPage() {
               {hook.error ? ` · ${hook.error}` : ""}
             </p>
           ))}
-          {desk && !desk.webhooks.length ? <p className="text-sm text-muted">No Flutterwave webhook attempts stored.</p> : null}
+          {desk && !desk.webhooks.length ? <p className="text-sm text-muted">No webhook attempts stored.</p> : null}
         </div>
       </section>
     </div>

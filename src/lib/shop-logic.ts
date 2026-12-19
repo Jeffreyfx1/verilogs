@@ -480,6 +480,29 @@ export function recordFlutterwaveCredit(data: Data, input: { userId: string; amo
   return { data: next };
 }
 
+export function recordPayscribeCredit(data: Data, input: { userId: string; amount: number; reference: string; balance: number; applied: boolean; ensureHistory?: boolean }) {
+  const reference = String(input.reference || "").trim();
+  const user = data.users.find((item) => item.id === input.userId);
+  if (!user || !reference) return { data };
+  const note = "Payscribe · " + reference;
+  const paidRefs = data.paidRefs.includes(reference) ? data.paidRefs : [...data.paidRefs, reference].slice(-5000);
+  const hasTxn = data.txns.some((item) => item.userId === user.id && item.note === note);
+  let next: Data = {
+    ...data,
+    paidRefs,
+    users: data.users.map((item) => (item.id === user.id ? { ...item, balance: input.balance } : item)),
+  };
+  if ((input.applied || input.ensureHistory) && !hasTxn) {
+    next = {
+      ...next,
+      txns: [{ id: "txn_" + reference.replace(/[^a-zA-Z0-9_]/g, "").slice(0, 48), userId: user.id, kind: "topup", amount: Math.round(input.amount), note, createdAt: new Date().toISOString() }, ...next.txns],
+    };
+    next = pushNote(next, user.id, "Wallet funded", `Payscribe added ₦${Math.round(input.amount).toLocaleString("en-NG")} to your wallet.`, "wallet");
+    return { data: next, mail: { to: user.email, subject: "VeriLogs wallet funded", text: `Payscribe confirmed ₦${Math.round(input.amount).toLocaleString("en-NG")}. Reference ${reference}.` } };
+  }
+  return { data: next };
+}
+
 export function recordPaystackCredit(data: Data, input: { userId: string; amount: number; reference: string; balance: number; applied: boolean; ensureHistory?: boolean }) {
   const reference = String(input.reference || "").trim();
   const user = data.users.find((item) => item.id === input.userId);

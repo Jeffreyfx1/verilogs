@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { Button, Field, inputClass } from "@/components/ui";
 import { naira, when } from "@/lib/money";
 import { topupQuote } from "@/lib/catalog";
-import { beginFlutterwave, beginFlutterwaveTransfer, cancelFlutterwaveTransfer, confirmFlutterwave, confirmPaystack, hostStatus, openFlutterwaveTransfer, pullShop, purchasePreview } from "@/lib/shop-fns";
+import { beginFlutterwave, beginFlutterwaveTransfer, beginPaystack, beginPayscribe, beginPayscribeTransfer, cancelFlutterwaveTransfer, cancelPayscribeTransfer, confirmFlutterwave, confirmPaystack, confirmPayscribe, hostStatus, openFlutterwaveTransfer, openPayscribeTransfer, pullShop, purchasePreview } from "@/lib/shop-fns";
 import { useStore, useUser } from "@/lib/store";
 import { trackCheckout, trackWalletDeposit } from "@/lib/tiktok-client";
 
@@ -13,6 +13,8 @@ export const Route = createFileRoute("/dashboard/wallet")({ component: WalletPag
 const FUNDING_UNAVAILABLE = "Wallet funding is temporarily unavailable. Please try again later.";
 const PRESETS = [1000, 2000, 5000, 10000, 20000, 50000];
 const TRANSFER_KEY = "vl_fw_bank";
+const PAYSCRIBE_KEY = "vl_ps_bank";
+const PAYSCRIBE_CHECKOUT_KEY = "vl_ps_checkout";
 
 type TransferView = {
   error: string;
@@ -37,7 +39,7 @@ function Countdown({ expiresMs }: { expiresMs: number | null }) {
     const id = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, [expiresMs]);
-  if (!expiresMs) return <p className="text-sm text-muted">Flutterwave did not return an expiry time.</p>;
+  if (!expiresMs) return null;
   const left = Math.max(0, expiresMs - now);
   const mins = Math.floor(left / 60000);
   const secs = Math.floor((left % 60000) / 1000);
@@ -59,18 +61,22 @@ function WalletPage() {
   const [productId, setProductId] = useState("");
   const [preview, setPreview] = useState<Awaited<ReturnType<typeof purchasePreview>> | null>(null);
   const [gatewayReady, setGatewayReady] = useState<boolean | null>(null);
+  const [provider, setProvider] = useState<"payscribe" | "flutterwave" | "paystack">("payscribe");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [transfer, setTransfer] = useState<TransferView | null>(null);
   const [checking, setChecking] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    const saved = window.sessionStorage.getItem(TRANSFER_KEY) || "";
-    if (!saved.startsWith("fw_")) return;
-    openFlutterwaveTransfer({ data: { reference: saved } })
+    const savedPs = window.sessionStorage.getItem(PAYSCRIBE_KEY) || "";
+    const savedFw = window.sessionStorage.getItem(TRANSFER_KEY) || "";
+    const saved = savedPs.startsWith("ps_") ? savedPs : savedFw.startsWith("fw_") ? savedFw : "";
+    if (!saved) return;
+    const open = saved.startsWith("ps_") ? openPayscribeTransfer({ data: { reference: saved } }) : openFlutterwaveTransfer({ data: { reference: saved } });
+    open
       .then((res) => {
         if (res.error || !res.account || res.phase === "cancelled" || res.phase === "failed" || res.phase === "successful") {
-          window.sessionStorage.removeItem(TRANSFER_KEY);
+          window.sessionStorage.removeItem(saved.startsWith("ps_") ? PAYSCRIBE_KEY : TRANSFER_KEY);
           return;
         }
         setTransfer(res);
@@ -85,7 +91,10 @@ function WalletPage() {
   useEffect(() => {
     if (!transfer || transfer.phase === "successful" || transfer.phase === "failed" || transfer.phase === "cancelled") return;
     const id = window.setInterval(() => {
-      confirmFlutterwave({ data: { txRef: transfer.reference } })
+      const call = transfer.reference.startsWith("ps_")
+        ? confirmPayscribe({ data: { reference: transfer.reference } })
+        : confirmFlutterwave({ data: { txRef: transfer.reference } });
+      call
         .then(async (res) => {
           if (res.state) adopt(res.state);
           else if (res.credited) {
@@ -98,7 +107,7 @@ function WalletPage() {
             label: res.phase === "credited" ? "Payment successful" : res.phase === "failed" ? "Payment failed" : res.phase === "cancelled" ? "Payment cancelled" : res.phase === "pending" || res.phase === "delayed" ? "Payment processing" : current.label,
           } : current);
           if (res.phase === "credited") {
-            window.sessionStorage.removeItem(TRANSFER_KEY);
+            window.sessionStorage.removeItem(transfer.reference.startsWith("ps_") ? PAYSCRIBE_KEY : TRANSFER_KEY);
             toast.success(res.message || "Payment successful");
           }
         })
@@ -120,14 +129,18 @@ function WalletPage() {
       setItem(label);
     }
     setProductId(id);
-    hostStatus().then((s) => setGatewayReady(s.funding)).catch(() => setGatewayReady(false));
+    hostStatus().then((s) => {
+      setGatewayReady(s.funding);
+      if (s.provider === "flutterwave" || s.provider === "paystack" || s.provider === "payscribe") setProvider(s.provider);
+    }).catch(() => setGatewayReady(false));
     if (id) {
       purchasePreview({ data: { productId: id } })
         .then((res) => setPreview(res))
         .catch(() => setPreview({ error: "Could not open checkout." }));
     }
     const flutterwaveReturn = gateway === "flutterwave" || txRef.startsWith("fw_");
-    if (!flutterwaveReturn && !reference) return;
+    const payscribeReturn = gateway === "payscribe" || reference.startsWith("ps_") || txRef.startsWith("ps_");
+    if (!flutterwaveReturn && !payscribeReturn && !reference) return;
     const done = (message: string, tone: "ok" | "wait" | "bad") => {
       setNotice(message);
       if (tone === "ok") toast.success(message);
@@ -135,6 +148,31 @@ function WalletPage() {
       else toast.error(message);
       window.history.replaceState({}, "", id ? `/dashboard/wallet?product=${encodeURIComponent(id)}` : "/dashboard/wallet");
     };
+    if (payscribeReturn) {
+      const ref = [reference, txRef, window.sessionStorage.getItem(PAYSCRIBE_CHECKOUT_KEY) || ""].find((item) => item.startsWith("ps_")) || "";
+      window.sessionStorage.removeItem(PAYSCRIBE_CHECKOUT_KEY);
+      if (!ref) {
+        done("We could not match this return to a payment. Your wallet was not credited.", "wait");
+        return;
+      }
+      confirmPayscribe({ data: { reference: ref } })
+        .then(async (res) => {
+          if (res.state) adopt(res.state);
+          else if (res.credited) {
+            const fresh = await pullShop().catch(() => null);
+            if (fresh?.state) adopt(fresh.state);
+          }
+          if (res.bought && res.orderId) {
+            nav({ to: "/purchase-result/$orderId", params: { orderId: res.orderId } });
+            return;
+          }
+          if (res.phase === "credited" && !res.bought) trackWalletDeposit(res.reference || ref);
+          const tone = res.phase === "credited" ? "ok" : res.phase === "pending" || res.phase === "delayed" ? "wait" : "bad";
+          done(res.message || res.error || "Payment status updated.", tone);
+        })
+        .catch(() => done("Could not confirm the payment.", "bad"));
+      return;
+    }
     if (flutterwaveReturn) {
       confirmFlutterwave({ data: { txRef: txRef || reference, transactionId } })
         .then(async (res) => {
@@ -187,14 +225,26 @@ function WalletPage() {
   const pay = async () => {
     setBusy(true);
     try {
-      const res = await beginFlutterwave({ data: { amount: value, productId } });
-      if (res.error || !res.url) toast.error(res.error || "Flutterwave did not return a checkout link.");
+      if (provider === "paystack") {
+        const res = await beginPaystack({ data: { amount: value, productId } });
+        if (res.error || !("url" in res) || !res.url) toast.error(res.error || "Could not start checkout.");
+        else {
+          trackCheckout({ id: productId || "wallet", name: item || "Wallet top up", category: "wallet", value: quote.credit, quantity: 1 });
+          window.location.href = res.url;
+        }
+        return;
+      }
+      const res = provider === "flutterwave"
+        ? await beginFlutterwave({ data: { amount: value, productId } })
+        : await beginPayscribe({ data: { amount: value, productId } });
+      if (res.error || !res.url) toast.error(res.error || "Could not start checkout.");
       else {
+        if (res.reference?.startsWith("ps_")) window.sessionStorage.setItem(PAYSCRIBE_CHECKOUT_KEY, res.reference);
         trackCheckout({ id: productId || "wallet", name: item || "Wallet top up", category: "wallet", value: quote.credit, quantity: 1 });
         window.location.href = res.url;
       }
     } catch {
-      toast.error("Could not start Flutterwave.");
+      toast.error("Could not start checkout.");
     } finally {
       setBusy(false);
     }
@@ -202,12 +252,14 @@ function WalletPage() {
   const generateAccount = async () => {
     setBusy(true);
     try {
-      const res = await beginFlutterwaveTransfer({ data: { amount: value, productId } });
+      const res = provider === "flutterwave"
+        ? await beginFlutterwaveTransfer({ data: { amount: value, productId } })
+        : await beginPayscribeTransfer({ data: { amount: value, productId } });
       if (res.error || !res.account) {
-        toast.error(res.error || "Flutterwave did not return a bank account.");
+        toast.error(res.error || "A bank account was not returned.");
         return;
       }
-      window.sessionStorage.setItem(TRANSFER_KEY, res.reference);
+      window.sessionStorage.setItem(res.reference.startsWith("ps_") ? PAYSCRIBE_KEY : TRANSFER_KEY, res.reference);
       setTransfer(res);
     } catch {
       toast.error("Could not generate a bank account.");
@@ -219,7 +271,9 @@ function WalletPage() {
     if (!transfer) return;
     setChecking(true);
     try {
-      const res = await confirmFlutterwave({ data: { txRef: transfer.reference } });
+      const res = transfer.reference.startsWith("ps_")
+        ? await confirmPayscribe({ data: { reference: transfer.reference } })
+        : await confirmFlutterwave({ data: { txRef: transfer.reference } });
       if (res.state) adopt(res.state);
       else if (res.credited) {
         const fresh = await pullShop().catch(() => null);
@@ -232,11 +286,11 @@ function WalletPage() {
         label: phase === "successful" ? "Payment successful" : phase === "failed" ? "Payment failed" : phase === "cancelled" ? "Payment cancelled" : res.phase === "pending" || res.phase === "delayed" ? "Payment processing" : transfer.label,
       });
       if (res.phase === "credited") {
-        window.sessionStorage.removeItem(TRANSFER_KEY);
+        window.sessionStorage.removeItem(transfer.reference.startsWith("ps_") ? PAYSCRIBE_KEY : TRANSFER_KEY);
         toast.success(res.message || "Payment successful");
       } else toast.message(res.message || res.error || "Payment is still pending.");
     } catch {
-      toast.error("Could not confirm the Flutterwave payment.");
+      toast.error("Could not confirm the payment.");
     } finally {
       setChecking(false);
     }
@@ -244,15 +298,18 @@ function WalletPage() {
   const cancelTransfer = async () => {
     if (!transfer) return;
     setChecking(true);
+    const key = transfer.reference.startsWith("ps_") ? PAYSCRIBE_KEY : TRANSFER_KEY;
     try {
-      const res = await cancelFlutterwaveTransfer({ data: { reference: transfer.reference } });
+      const res = transfer.reference.startsWith("ps_")
+        ? await cancelPayscribeTransfer({ data: { reference: transfer.reference } })
+        : await cancelFlutterwaveTransfer({ data: { reference: transfer.reference } });
       if (res.phase === "successful") {
         setTransfer(res);
-        window.sessionStorage.removeItem(TRANSFER_KEY);
+        window.sessionStorage.removeItem(key);
         toast.success("Payment successful");
         return;
       }
-      window.sessionStorage.removeItem(TRANSFER_KEY);
+      window.sessionStorage.removeItem(key);
       setTransfer(null);
       toast.message(res.error || "Payment cancelled");
     } catch {
@@ -315,7 +372,7 @@ function WalletPage() {
     <div className="grid gap-4 lg:grid-cols-2">
       <section className="rounded-card border border-line bg-card p-5 shadow-card">
         <h1 className="text-2xl font-extrabold">{item ? "Pay for this number" : "Fund wallet"}</h1>
-        <p className="mt-1 text-sm text-muted">Balance {naira(user.balance)}. Transfer the exact amount into the temporary account. VeriLogs credits your wallet only after Flutterwave confirms the payment.</p>
+        <p className="mt-1 text-sm text-muted">Balance {naira(user.balance)}. {provider === "flutterwave" ? "Transfer the exact amount into the temporary account. VeriLogs credits your wallet only after Flutterwave confirms the payment." : "Pay with Payscribe, or transfer the exact amount into a temporary account. Your wallet is credited only after the payment is confirmed."}</p>
         {notice ? <p className="mt-3 rounded-xl border border-line bg-paper px-3 py-2 text-sm">{notice}</p> : null}
         {shown && shown.account ? (
           <div className="mt-4 rounded-xl border border-line bg-paper p-4">
@@ -353,14 +410,32 @@ function WalletPage() {
                 <input className={inputClass} inputMode="numeric" value={custom} onChange={(e) => setCustom(e.target.value.replace(/[^\d]/g, ""))} placeholder="Other amount" />
               </Field>
             </div>
-            <Button className="mt-4 w-full" busy={busy} disabled={gatewayReady !== true} onClick={() => void generateAccount()}>
-              {busy ? "Generating account…" : "Generate bank account"}
-            </Button>
-            <Button className="mt-2 w-full" tone="soft" busy={busy} disabled={gatewayReady !== true} onClick={() => void pay()}>
-              {item ? `Pay ${naira(quote.pay)} on Flutterwave` : `Card or USSD on Flutterwave`}
-            </Button>
+            {provider === "flutterwave" ? (
+              <>
+                <Button className="mt-4 w-full" busy={busy} disabled={gatewayReady !== true} onClick={() => void generateAccount()}>
+                  {busy ? "Generating account…" : "Generate bank account"}
+                </Button>
+                <Button className="mt-2 w-full" tone="soft" busy={busy} disabled={gatewayReady !== true} onClick={() => void pay()}>
+                  {item ? `Pay ${naira(quote.pay)} on Flutterwave` : "Card or USSD on Flutterwave"}
+                </Button>
+                <p className="mt-2 text-sm text-muted">Bank transfer stays on this page. Card and USSD open Flutterwave’s hosted page. Card numbers are not entered on VeriLogs.</p>
+              </>
+            ) : provider === "paystack" ? (
+              <Button className="mt-4 w-full" busy={busy} disabled={gatewayReady !== true} onClick={() => void pay()}>
+                {busy ? "Opening checkout…" : "Pay with Paystack"}
+              </Button>
+            ) : (
+              <>
+                <Button className="mt-4 w-full" busy={busy} disabled={gatewayReady !== true} onClick={() => void pay()}>
+                  {busy ? "Opening checkout…" : "Pay with Payscribe"}
+                </Button>
+                <Button className="mt-2 w-full" tone="soft" busy={busy} disabled={gatewayReady !== true} onClick={() => void generateAccount()}>
+                  {busy ? "Generating account…" : "Generate bank account"}
+                </Button>
+                <p className="mt-2 text-sm text-muted">Bank transfer stays on this page. Other methods open Payscribe checkout. Card numbers are not entered on VeriLogs.</p>
+              </>
+            )}
             {quote.fee > 0 ? <p className="mt-2 text-sm text-muted">Wallet receives {naira(quote.credit)}. Site charge {naira(quote.fee)}.</p> : null}
-            <p className="mt-2 text-sm text-muted">Bank transfer stays on this page. Card and USSD open Flutterwave’s hosted page. Card numbers are not entered on VeriLogs.</p>
             {gatewayReady === false ? <p className="mt-3 text-sm text-muted">{FUNDING_UNAVAILABLE}</p> : null}
           </>
         )}

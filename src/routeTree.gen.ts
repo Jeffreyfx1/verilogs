@@ -69,6 +69,7 @@ import { Route as PurchaseResultOrderIdRouteImport } from './routes/purchase-res
 import { Route as AdminComplaintsIndexRouteImport } from './routes/admin/complaints.index'
 import { Route as AdminComplaintsIdRouteImport } from './routes/admin/complaints.$id'
 import { Route as ApiFlutterwaveWebhookRouteImport } from './routes/api/flutterwave/webhook'
+import { Route as ApiPayscribeWebhookRouteImport } from './routes/api/payscribe/webhook'
 import { Route as ApiGetatextWebhookRouteImport } from './routes/api/getatext/webhook'
 import { Route as ApiGoogleCallbackRouteImport } from './routes/api/google/callback'
 import { Route as ApiGoogleStartRouteImport } from './routes/api/google/start'
@@ -379,6 +380,11 @@ const ApiFlutterwaveWebhookRoute = ApiFlutterwaveWebhookRouteImport.update({
   path: '/api/flutterwave/webhook',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiPayscribeWebhookRoute = ApiPayscribeWebhookRouteImport.update({
+  id: '/api/payscribe/webhook',
+  path: '/api/payscribe/webhook',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiGetatextWebhookRoute = ApiGetatextWebhookRouteImport.update({
   id: '/api/getatext/webhook',
   path: '/api/getatext/webhook',
@@ -486,6 +492,7 @@ export interface FileRoutesByFullPath {
   '/dashboard/': typeof DashboardIndexRoute
   '/admin/complaints/$id': typeof AdminComplaintsIdRoute
   '/api/flutterwave/webhook': typeof ApiFlutterwaveWebhookRoute
+  '/api/payscribe/webhook': typeof ApiPayscribeWebhookRoute
   '/api/getatext/webhook': typeof ApiGetatextWebhookRoute
   '/api/google/callback': typeof ApiGoogleCallbackRoute
   '/api/google/start': typeof ApiGoogleStartRoute
@@ -553,6 +560,7 @@ export interface FileRoutesByTo {
   '/dashboard': typeof DashboardIndexRoute
   '/admin/complaints/$id': typeof AdminComplaintsIdRoute
   '/api/flutterwave/webhook': typeof ApiFlutterwaveWebhookRoute
+  '/api/payscribe/webhook': typeof ApiPayscribeWebhookRoute
   '/api/getatext/webhook': typeof ApiGetatextWebhookRoute
   '/api/google/callback': typeof ApiGoogleCallbackRoute
   '/api/google/start': typeof ApiGoogleStartRoute
@@ -625,6 +633,7 @@ export interface FileRoutesById {
   '/dashboard/': typeof DashboardIndexRoute
   '/admin/complaints/$id': typeof AdminComplaintsIdRoute
   '/api/flutterwave/webhook': typeof ApiFlutterwaveWebhookRoute
+  '/api/payscribe/webhook': typeof ApiPayscribeWebhookRoute
   '/api/getatext/webhook': typeof ApiGetatextWebhookRoute
   '/api/google/callback': typeof ApiGoogleCallbackRoute
   '/api/google/start': typeof ApiGoogleStartRoute
@@ -698,6 +707,7 @@ export interface FileRouteTypes {
     | '/dashboard/'
     | '/admin/complaints/$id'
     | '/api/flutterwave/webhook'
+    | '/api/payscribe/webhook'
     | '/api/getatext/webhook'
     | '/api/google/callback'
     | '/api/google/start'
@@ -765,6 +775,7 @@ export interface FileRouteTypes {
     | '/dashboard'
     | '/admin/complaints/$id'
     | '/api/flutterwave/webhook'
+    | '/api/payscribe/webhook'
     | '/api/getatext/webhook'
     | '/api/google/callback'
     | '/api/google/start'
@@ -836,6 +847,7 @@ export interface FileRouteTypes {
     | '/dashboard/'
     | '/admin/complaints/$id'
     | '/api/flutterwave/webhook'
+    | '/api/payscribe/webhook'
     | '/api/getatext/webhook'
     | '/api/google/callback'
     | '/api/google/start'
@@ -869,6 +881,7 @@ export interface RootRouteChildren {
   ApiClientLogRoute: typeof ApiClientLogRoute
   PurchaseResultOrderIdRoute: typeof PurchaseResultOrderIdRoute
   ApiFlutterwaveWebhookRoute: typeof ApiFlutterwaveWebhookRoute
+  ApiPayscribeWebhookRoute: typeof ApiPayscribeWebhookRoute
   ApiGetatextWebhookRoute: typeof ApiGetatextWebhookRoute
   ApiGoogleCallbackRoute: typeof ApiGoogleCallbackRoute
   ApiGoogleStartRoute: typeof ApiGoogleStartRoute
@@ -1300,6 +1313,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiFlutterwaveWebhookRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/payscribe/webhook': {
+      id: '/api/payscribe/webhook'
+      path: '/api/payscribe/webhook'
+      fullPath: '/api/payscribe/webhook'
+      preLoaderRoute: typeof ApiPayscribeWebhookRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/getatext/webhook': {
       id: '/api/getatext/webhook'
       path: '/api/getatext/webhook'
@@ -1508,6 +1528,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiClientLogRoute: ApiClientLogRoute,
   PurchaseResultOrderIdRoute: PurchaseResultOrderIdRoute,
   ApiFlutterwaveWebhookRoute: ApiFlutterwaveWebhookRoute,
+  ApiPayscribeWebhookRoute: ApiPayscribeWebhookRoute,
   ApiGetatextWebhookRoute: ApiGetatextWebhookRoute,
   ApiGoogleCallbackRoute: ApiGoogleCallbackRoute,
   ApiGoogleStartRoute: ApiGoogleStartRoute,

@@ -452,7 +452,7 @@ test("mocked bank transfer stores Flutterwave's account and does not credit", as
           transfer_bank: "Mock Bank",
           beneficiary: "Do Not Invent",
           transfer_amount: 5000,
-          account_expiration: "2026-12-18 12:00:00",
+          account_expiration: "2027-12-18 12:00:00",
           transfer_note: "Pay VeriLogs",
           transfer_reference: "TRF-MOCK",
         },

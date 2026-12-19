@@ -1,5 +1,6 @@
 import { deleteCookie, getCookie, getRequestUrl, setCookie } from "@tanstack/react-start/server";
 import { customerCanFund, readFlutterwaveEnv } from "@/lib/flutterwave";
+import { activeDepositProvider, customerCanFundPayscribe, isPayscribeReference, readPayscribeEnv } from "@/lib/payscribe";
 import { sessionCookieOptions, sessionCookieSecure, authLogLine } from "@/lib/session-cookie";
 import { getSql } from "@/lib/db";
 import { freshData, normalizeData, quoteProduct, resolveNumberServer, serverLabel, topupQuote, withAdminLogin, type Data, type Order, type Product, type SyncReport } from "@/lib/catalog";
@@ -59,6 +60,7 @@ import {
   completeGoogle,
   recordPaystackCredit,
   recordFlutterwaveCredit,
+  recordPayscribeCredit,
   importServices,
   loginUser,
   mailUser,
@@ -407,6 +409,13 @@ export async function currentShop(): Promise<ApplyResult> {
     if (flutterwave.credited > 0) doc = await overlayBalances(doc);
   } catch (err) {
     console.error("flutterwave recover skipped", err instanceof Error ? err.message : err);
+  }
+  try {
+    const { recoverPayscribeDeposits } = await import("@/lib/payscribe.server");
+    const payscribe = await recoverPayscribeDeposits();
+    if (payscribe.credited > 0) doc = await overlayBalances(doc);
+  } catch (err) {
+    console.error("payscribe recover skipped", err instanceof Error ? err.message : err);
   }
   // The catalogue is public. A session-cookie failure must not hide it.
   let sessionUserId: string | null = null;
@@ -1686,7 +1695,7 @@ async function withDepositCashback(doc: Data, userId: string, deposit: number, r
   }
 }
 
-async function finishPaidNumber(doc: Data, userId: string, productId: string, reference = "", gateway: "paystack" | "flutterwave" = "paystack") {
+async function finishPaidNumber(doc: Data, userId: string, productId: string, reference = "", gateway: "paystack" | "flutterwave" | "payscribe" = "paystack") {
   if (!productId) return { data: doc, bought: false, error: null as string | null, orderId: "" };
   const bought = await completePurchase(doc, userId, productId, { idempotencyKey: reference ? `${gateway}:${reference}` : "" });
   if (bought.error) return { data: doc, bought: false, error: `Payment is in your wallet. ${bought.error}`, orderId: "" };
@@ -1884,7 +1893,8 @@ export async function adminReconcileDeposit(reference: string, mode: "check" | "
   const clean = String(reference || "").trim();
   if (!clean) return { error: "Enter the payment reference.", status: "" };
   const { depositProvider } = await import("@/lib/flutterwave.server");
-  const provider = clean.startsWith("fw_") ? "flutterwave" : await depositProvider(clean);
+  const provider = clean.startsWith("ps_") ? "payscribe" : clean.startsWith("fw_") ? "flutterwave" : await depositProvider(clean);
+  if (provider === "payscribe") return adminReconcilePayscribe(admin.userId, clean, mode, reason);
   if (provider === "flutterwave") return adminReconcileFlutterwave(admin.userId, clean, mode, reason);
   const why = reason.trim().slice(0, 180);
   if ((mode === "credit" || mode === "manual") && why.length < 8) return { error: "Write why this correction is being made.", status: "" };
@@ -1908,15 +1918,18 @@ export async function adminRecheckDeposits() {
   if (!admin) return { error: "Only an admin can do that.", checked: 0, credited: 0, held: 0 };
   const { recoverUncreditedDeposits, logDepositAction, verifyPaystack } = await import("@/lib/paystack-deposit.server");
   const { recoverFlutterwaveDeposits } = await import("@/lib/flutterwave.server");
+  const { recoverPayscribeDeposits } = await import("@/lib/payscribe.server");
   const paystack = await recoverUncreditedDeposits(verifyPaystack);
   const flutterwave = await recoverFlutterwaveDeposits();
+  const payscribe = await recoverPayscribeDeposits();
   await logDepositAction(admin.userId, "open-deposits", `recheck ${paystack.checked} credited ${paystack.credited} held ${paystack.held}`, "paystack.recover");
   await logDepositAction(admin.userId, "open-deposits", `recheck ${flutterwave.checked} credited ${flutterwave.credited} held ${flutterwave.held}`, "flutterwave.recover");
+  await logDepositAction(admin.userId, "open-deposits", `recheck ${payscribe.checked} credited ${payscribe.credited} held ${payscribe.held}`, "payscribe.recover");
   return {
     error: null as string | null,
-    checked: paystack.checked + flutterwave.checked,
-    credited: paystack.credited + flutterwave.credited,
-    held: paystack.held + flutterwave.held,
+    checked: paystack.checked + flutterwave.checked + payscribe.checked,
+    credited: paystack.credited + flutterwave.credited + payscribe.credited,
+    held: paystack.held + flutterwave.held + payscribe.held,
   };
 }
 
@@ -2196,6 +2209,222 @@ export async function creditFlutterwaveWebhook(raw: string, hashHeader: string |
   return settled.http;
 }
 
+const payscribeTransferError = (error: string) => ({
+  error,
+  reference: "",
+  credit: 0,
+  charge: 0,
+  account: "",
+  bank: "",
+  accountName: "",
+  transferAmount: 0,
+  expiresAt: "",
+  expiresMs: null as number | null,
+  note: "",
+  url: "",
+  phase: "failed" as const,
+  label: "Payment failed",
+});
+
+async function rememberPayscribeCredit(settled: { status: string; userId: string; amount: number; applied: boolean; balance: number; productId: string; reference: string; message: string }) {
+  if (!settled.userId) return { error: settled.message, bought: false, orderId: "", state: null as Data | null, settled };
+  return locked(async () => {
+    const doc = await loadLight();
+    const recorded = recordPayscribeCredit(doc, {
+      userId: settled.userId,
+      amount: settled.amount,
+      reference: settled.reference,
+      balance: settled.balance,
+      applied: settled.applied,
+      ensureHistory: settled.status === "credited",
+    });
+    let funded = recorded.data;
+    const session = await readSession();
+    if (session.userId && settled.userId && session.userId !== settled.userId) {
+      await saveDoc(funded);
+      return { error: "This payment belongs to another account.", bought: false, orderId: "", state: projectShop(funded, session.userId, session.draft), settled };
+    }
+    if (settled.applied) funded = await withDepositCashback(funded, settled.userId, settled.amount, settled.reference);
+    const finished = settled.applied
+      ? await finishPaidNumber(funded, settled.userId, settled.productId, settled.reference, "payscribe")
+      : { data: funded, bought: false, error: null as string | null, orderId: "" };
+    await saveDoc(finished.data);
+    if (settled.applied && "mail" in recorded) await sendMail(recorded.mail);
+    return {
+      error: finished.error,
+      bought: finished.bought,
+      orderId: finished.orderId,
+      state: projectShop(finished.data, session.userId, session.draft),
+      settled,
+    };
+  });
+}
+
+export async function startPayscribe(amount: number, productId = "") {
+  const n = Math.round(amount);
+  if (n < 100 || n > 500000) return payscribeTransferError("Amount must be between ₦100 and ₦500,000.");
+  const session = await readSession();
+  if (!session.userId) return payscribeTransferError("Sign in first.");
+  const doc = await loadLight();
+  const user = doc.users.find((item) => item.id === session.userId);
+  if (!user) return payscribeTransferError("Sign in first.");
+  if (!user.email) return payscribeTransferError("Add an email to your account before paying with Payscribe.");
+  const quote = topupQuote(n, doc.settings);
+  if (quote.pay > 2000000) return payscribeTransferError("That top up plus the site charge is too large.");
+  const origin = (process.env.APP_URL || getRequestUrl().origin).replace(/\/$/, "");
+  const params = new URLSearchParams({ gateway: "payscribe" });
+  if (productId) params.set("product", productId);
+  const { createPayscribeCheckout } = await import("@/lib/payscribe.server");
+  return createPayscribeCheckout({
+    userId: user.id,
+    email: user.email,
+    name: user.name || "",
+    phone: user.phone || "",
+    credit: quote.credit,
+    charge: quote.pay,
+    productId,
+    redirectUrl: `${origin}/dashboard/wallet?${params}`,
+  });
+}
+
+export async function startPayscribeTransfer(amount: number, productId = "") {
+  const n = Math.round(amount);
+  if (n < 100 || n > 500000) return payscribeTransferError("Amount must be between ₦100 and ₦500,000.");
+  const session = await readSession();
+  if (!session.userId) return payscribeTransferError("Sign in first.");
+  const doc = await loadLight();
+  const user = doc.users.find((item) => item.id === session.userId);
+  if (!user) return payscribeTransferError("Sign in first.");
+  if (!user.email) return payscribeTransferError("Add an email to your account before paying with Payscribe.");
+  const quote = topupQuote(n, doc.settings);
+  if (quote.pay > 2000000) return payscribeTransferError("That top up plus the site charge is too large.");
+  const { createPayscribeBankTransfer } = await import("@/lib/payscribe.server");
+  return createPayscribeBankTransfer({
+    userId: user.id,
+    email: user.email,
+    name: user.name || "",
+    phone: user.phone || "",
+    credit: quote.credit,
+    charge: quote.pay,
+    productId,
+  });
+}
+
+export async function openPayscribeTransfer(reference: string) {
+  const session = await readSession();
+  if (!session.userId) return payscribeTransferError("Sign in first.");
+  const { readPayscribeTransfer } = await import("@/lib/payscribe.server");
+  return readPayscribeTransfer(reference, session.userId);
+}
+
+export async function cancelPayscribeTransferForSession(reference: string) {
+  const session = await readSession();
+  if (!session.userId) return payscribeTransferError("Sign in first.");
+  const { cancelPayscribeTransfer } = await import("@/lib/payscribe.server");
+  return cancelPayscribeTransfer(reference, session.userId);
+}
+
+export async function creditPayscribe(reference: string, transactionId = "", expectedUserId?: string | null) {
+  const clean = String(reference || "").trim();
+  let expect = expectedUserId;
+  if (expectedUserId === "session") {
+    const session = await readSession();
+    expect = session.userId || null;
+  }
+  const quiet = (error: string) => ({
+    error,
+    message: error,
+    phase: "review" as const,
+    credited: false,
+    reference: clean,
+    amount: 0,
+    balance: 0,
+    currency: "NGN" as const,
+    bought: false,
+    orderId: "",
+    state: null as Data | null,
+  });
+  const { verifyAndSettlePayscribe, ownedPayscribeDeposit } = await import("@/lib/payscribe.server");
+  if (expect) {
+    const owns = await ownedPayscribeDeposit(clean, expect);
+    if (!owns) return quiet("That payment was not found.");
+  }
+  if (expect && transactionId && isPayscribeReference(clean)) {
+    const sql = await getSql();
+    await sql.query(
+      "update shop_deposits set gateway_tx_id = $3, updated_at = now() where reference = $1 and user_id = $2 and provider = 'payscribe' and coalesce(gateway_tx_id, '') = ''",
+      [clean, expect, transactionId.slice(0, 80)],
+    );
+  }
+  const settled = await verifyAndSettlePayscribe(clean);
+  if (expect && settled.userId && expect !== settled.userId) return quiet("This payment belongs to another account.");
+  const applied = settled.status === "credited"
+    ? await rememberPayscribeCredit(settled)
+    : { error: null as string | null, bought: false, orderId: "", state: null as Data | null, settled };
+  if (settled.applied) {
+    try {
+      const { reportSettledPaystack } = await import("@/lib/tiktok-log.server");
+      await reportSettledPaystack(settled.reference);
+    } catch (err) {
+      console.error("TikTok event skipped", err instanceof Error ? err.name : "failed");
+    }
+  }
+  return {
+    error: applied.error && settled.phase !== "credited" ? applied.error : settled.phase === "credited" ? "" : settled.message,
+    message: settled.message,
+    phase: settled.phase,
+    credited: settled.status === "credited",
+    reference: settled.reference,
+    amount: settled.amount,
+    balance: settled.balance,
+    currency: "NGN" as const,
+    bought: applied.bought,
+    orderId: applied.orderId,
+    state: expect ? applied.state : null,
+  };
+}
+
+export async function creditPayscribeWebhook(raw: string, signature: string | null, timestamp = "") {
+  const { acceptPayscribeWebhook } = await import("@/lib/payscribe.server");
+  const settled = await acceptPayscribeWebhook(raw, signature, timestamp);
+  if (settled.phase === "credited" && settled.userId) {
+    try {
+      await rememberPayscribeCredit(settled);
+    } catch (err) {
+      console.error("Payscribe history skipped", err instanceof Error ? err.name : "failed");
+    }
+    if (settled.applied) {
+      try {
+        const { reportSettledPaystack } = await import("@/lib/tiktok-log.server");
+        await reportSettledPaystack(settled.reference);
+      } catch (err) {
+        console.error("TikTok event skipped", err instanceof Error ? err.name : "failed");
+      }
+    }
+  }
+  return settled.http;
+}
+
+async function adminReconcilePayscribe(adminId: string, reference: string, mode: "check" | "credit" | "manual", reason: string) {
+  const { logDepositAction } = await import("@/lib/paystack-deposit.server");
+  const why = reason.trim().slice(0, 180);
+  if (mode === "manual") {
+    await logDepositAction(adminId, reference, `manual refused ${why}`.trim(), "payscribe.reconcile");
+    return { error: "A Payscribe deposit cannot be marked paid by hand. Re-verify it with Payscribe.", status: "needs_reconciliation" };
+  }
+  const { verifyAndSettlePayscribe } = await import("@/lib/payscribe.server");
+  const { depositProvider } = await import("@/lib/flutterwave.server");
+  const provider = await depositProvider(reference);
+  if (provider !== "payscribe") {
+    await logDepositAction(adminId, reference, `missing ${why}`.trim(), "payscribe.reconcile");
+    return { error: "That Payscribe deposit was not found.", status: "" };
+  }
+  const settled = await verifyAndSettlePayscribe(reference);
+  if (settled.phase === "credited") await rememberPayscribeCredit(settled).catch(() => undefined);
+  await logDepositAction(adminId, reference, `${mode} ${settled.phase} ${why}`.trim(), "payscribe.reconcile");
+  return { error: settled.phase === "credited" ? "" : settled.message, status: settled.status };
+}
+
 async function adminReconcileFlutterwave(adminId: string, reference: string, mode: "check" | "credit" | "manual", reason: string) {
   const { logDepositAction } = await import("@/lib/paystack-deposit.server");
   const why = reason.trim().slice(0, 180);
@@ -2218,23 +2447,41 @@ async function adminReconcileFlutterwave(adminId: string, reference: string, mod
 }
 
 export async function publicIntegrationStatus() {
+  const provider = activeDepositProvider();
   const flutterwave = readFlutterwaveEnv();
-  let authState: "ok" | "rejected" | "unreachable" | "skipped" = "skipped";
-  if (flutterwave.secretKeySet) {
+  let flutterwaveAuth: "ok" | "rejected" | "unreachable" | "skipped" = "skipped";
+  if (provider === "flutterwave" && flutterwave.secretKeySet) {
     try {
       const { probeFlutterwaveAuth } = await import("@/lib/flutterwave.server");
-      authState = (await probeFlutterwaveAuth()).state;
+      flutterwaveAuth = (await probeFlutterwaveAuth()).state;
     } catch (err) {
       const name = err instanceof Error ? err.name : "Error";
       const message = (err instanceof Error ? err.message : "failed").replace(/[\r\n]/g, " ").slice(0, 180);
       console.error(`shop endpoint=GET /_serverFn/hostStatus status=200 name=${name} message=${message}`);
-      authState = "unreachable";
+      flutterwaveAuth = "unreachable";
     }
   }
+  const payscribe = readPayscribeEnv();
+  let payscribeAuth: "ok" | "rejected" | "unreachable" | "skipped" = "skipped";
+  if (provider === "payscribe" && payscribe.secretKeySet) {
+    try {
+      const { probePayscribeAuth } = await import("@/lib/payscribe.server");
+      payscribeAuth = (await probePayscribeAuth()).state;
+    } catch (err) {
+      const name = err instanceof Error ? err.name : "Error";
+      const message = (err instanceof Error ? err.message : "failed").replace(/[\r\n]/g, " ").slice(0, 180);
+      console.error(`shop endpoint=GET /_serverFn/hostStatus status=200 name=${name} message=${message}`);
+      payscribeAuth = "unreachable";
+    }
+  }
+  const flutterwaveFunding = customerCanFund(flutterwave, flutterwaveAuth);
+  const payscribeFunding = customerCanFundPayscribe(payscribe, payscribeAuth);
+  const funding = provider === "payscribe" ? payscribeFunding : provider === "paystack" ? !!process.env.PAYSTACK_SECRET_KEY : flutterwaveFunding;
   return {
     google: !!(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET),
-    funding: customerCanFund(flutterwave, authState),
-    flutterwave: customerCanFund(flutterwave, authState),
+    funding,
+    flutterwave: provider === "flutterwave" && flutterwaveFunding,
+    provider,
   };
 }
 
@@ -2257,6 +2504,10 @@ export async function adminIntegrationStatus() {
   const { probeFlutterwaveAuth, latestFlutterwaveSignals } = await import("@/lib/flutterwave.server");
   const auth = await probeFlutterwaveAuth();
   const signals = await latestFlutterwaveSignals().catch(() => ({ webhook: "unset" as const, webhookAt: "", webhookError: "", lastVerify: "" }));
+  const payscribe = readPayscribeEnv();
+  const { probePayscribeAuth, latestPayscribeSignals } = await import("@/lib/payscribe.server");
+  const payscribeAuth = await probePayscribeAuth();
+  const payscribeSignals = await latestPayscribeSignals().catch(() => ({ webhook: "unset" as const, webhookAt: "", webhookError: "", lastRecover: "", pendingUncredited: 0 }));
   return {
     error: "" as const,
     paystack: !!process.env.PAYSTACK_SECRET_KEY,
@@ -2264,6 +2515,7 @@ export async function adminIntegrationStatus() {
     google: !!(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET),
     ai: !!(process.env.GEMINI_API_KEY?.trim() || ((process.env.VERA_PROVIDER || "").trim().toLowerCase() === "xai" && process.env.XAI_API_KEY?.trim())),
     appUrl: process.env.APP_URL || "",
+    depositProvider: activeDepositProvider(),
     flutterwave: customerCanFund(flutterwave, auth.state),
     flutterwaveConfigured: flutterwave.checkoutReady,
     flutterwaveEnv: flutterwave.mode,
@@ -2283,6 +2535,25 @@ export async function adminIntegrationStatus() {
     flutterwaveWebhookAt: signals.webhookAt,
     flutterwaveWebhookError: signals.webhookError,
     flutterwaveLastVerify: signals.lastVerify,
+    payscribe: customerCanFundPayscribe(payscribe, payscribeAuth.state),
+    payscribeConfigured: payscribe.checkoutReady,
+    payscribeEnv: payscribe.mode,
+    payscribeEnvMatch: payscribe.credentialsMatch,
+    payscribeReason: payscribe.reason,
+    payscribeSecretKey: payscribe.secretKeySet,
+    payscribeSecretMode: payscribe.secretKeyMode,
+    payscribeWebhookSecret: payscribe.webhookSecretSet,
+    payscribeSigningSecret: payscribe.signingSecretSet,
+    payscribeAuth: payscribeAuth.state,
+    payscribeAuthHttp: payscribeAuth.http,
+    payscribeAuthAt: payscribeAuth.checkedAt,
+    payscribeWebhook: payscribeSignals.webhook,
+    payscribeWebhookAt: payscribeSignals.webhookAt,
+    payscribeWebhookError: payscribeSignals.webhookError,
+    payscribeLastRecover: payscribeSignals.lastRecover,
+    payscribePending: payscribeSignals.pendingUncredited,
+    payscribeBankTransfer: payscribe.checkoutReady,
+    payscribeHostedCheckout: payscribe.checkoutReady,
     encryptionKeyRequired: false as const,
   };
 }

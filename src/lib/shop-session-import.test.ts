@@ -15,10 +15,16 @@ test("shop session calls keep the TanStack server cookie import", () => {
   assert.equal(pub.includes("flutterwaveReason"), false);
   assert.equal(pub.includes("FLW_SECRET"), false);
   assert.match(pub, /customerCanFund/);
+  assert.equal(pub.includes("payscribeReason"), false);
+  assert.equal(pub.includes("PAYSCRIBE_SECRET"), false);
+  assert.match(pub, /provider/);
   const admin = src.slice(src.indexOf("export async function adminIntegrationStatus"), src.indexOf("function packFiveSim"));
   assert.match(admin, /role !== "admin"/);
   assert.match(admin, /flutterwaveEnvMatch/);
   assert.match(admin, /flutterwaveWebhookError/);
+  assert.match(admin, /payscribeEnvMatch/);
+  assert.match(admin, /payscribeWebhookError/);
+  assert.equal(admin.includes("PAYSCRIBE_SECRET"), false);
   assert.equal(pub.includes("flutterwaveWebhookError"), false);
   const hosting = readFileSync(new URL("../routes/admin/hosting.tsx", import.meta.url), "utf8");
   assert.match(hosting, /Last webhook delivery/);
@@ -33,6 +39,8 @@ test("shop session calls keep the TanStack server cookie import", () => {
   assert.match(wallet, /Wallet funding is temporarily unavailable/);
   assert.match(wallet, /Generate bank account/);
   assert.match(wallet, /I've made payment/);
+  assert.match(wallet, /Pay with Payscribe/);
+  assert.equal(wallet.includes("PAYSCRIBE_SECRET"), false);
   const payments = readFileSync(new URL("../routes/admin/payments.tsx", import.meta.url), "utf8");
   assert.equal(payments.includes("FLW_"), false);
   assert.match(payments, /Verify payment/);

@@ -18,6 +18,16 @@ services:
         value: https://veri-logs.com
       - key: PAYSTACK_SECRET_KEY
         sync: false
+      - key: ACTIVE_DEPOSIT_PROVIDER
+        value: payscribe
+      - key: PAYSCRIBE_ENV
+        sync: false
+      - key: PAYSCRIBE_SECRET_KEY
+        sync: false
+      - key: PAYSCRIBE_WEBHOOK_SECRET
+        sync: false
+      - key: PAYSCRIBE_SIGNING_SECRET
+        sync: false
       - key: RESEND_API_KEY
         sync: false
       - key: RESEND_FROM
