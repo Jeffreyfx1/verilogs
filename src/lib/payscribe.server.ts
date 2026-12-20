@@ -376,15 +376,21 @@ async function payscribeSend(method: "GET" | "POST", url: string, payload: strin
     body: method === "POST" ? payload : undefined,
     signal: AbortSignal.timeout(method === "GET" ? 15000 : 20000),
   });
-  const parsed = await res.json().catch(() => null);
-  return { network: true as const, ok: res.ok, http: res.status, body: parsed };
+  const raw = await res.text();
+  let parsed: unknown = null;
+  try {
+    parsed = raw ? JSON.parse(raw) : null;
+  } catch {
+    parsed = null;
+  }
+  return { network: true as const, ok: res.ok, http: res.status, body: parsed, raw };
 }
 
 /** Signs when a signing secret is set. If the dashboard has signing turned off, retries that one request unsigned. */
 async function payscribeCall(method: "GET" | "POST", path: string, body?: unknown) {
   const secret = payscribeOutboundSecret();
   const url = endpoint(path);
-  if (!secret || !url) return { network: false as const, ok: false as const, http: 0, body: null };
+  if (!secret || !url) return { network: false as const, ok: false as const, http: 0, body: null, raw: "" };
   const payload = body === undefined ? "" : JSON.stringify(body);
   const canSign = payscribeSigningSecret().length > 0;
   try {
@@ -394,7 +400,7 @@ async function payscribeCall(method: "GET" | "POST", path: string, body?: unknow
     }
     return result;
   } catch {
-    return { network: false as const, ok: false as const, http: 0, body: null };
+    return { network: false as const, ok: false as const, http: 0, body: null, raw: "" };
   }
 }
 
@@ -406,7 +412,7 @@ async function payscribeGet(path: string) {
 
 async function payscribePost(path: string, body: unknown) {
   const result = await payscribeCall("POST", path, body);
-  return { ok: result.ok, http: result.http, body: result.body };
+  return { ok: result.ok, http: result.http, body: result.body, raw: result.raw };
 }
 
 export async function verifyAndSettlePayscribe(reference: string) {
@@ -497,9 +503,9 @@ const emptyTransfer = (error: string, reference = "") => ({
 
 export type PayscribeTransferView = ReturnType<typeof emptyTransfer>;
 
-function payscribeFailureLog(path: string, http: number, body: unknown) {
+function payscribeFailureLog(path: string, http: number, body: unknown, raw = "") {
   const root = body && typeof body === "object" && !Array.isArray(body) ? body as Record<string, unknown> : null;
-  const clean = payscribeProviderNote(body);
+  const clean = payscribeProviderNote(body) || payscribeProviderNote(raw);
   const keys = root ? Object.keys(root).slice(0, 12).join(",") : "none";
   const nestedSource = root && typeof root.data === "object" && root.data ? root.data : root && typeof root.message === "object" && root.message ? root.message : null;
   const nested = nestedSource && typeof nestedSource === "object" ? Object.keys(nestedSource as Record<string, unknown>).slice(0, 12).join(",") : "";
@@ -646,7 +652,7 @@ export async function createPayscribeBankTransfer(input: {
   });
   const account = readPayscribeAccount(opened.body);
   if (!opened.ok || !account.ok || !account.details) {
-    const failure = payscribeFailureLog("collections/virtual-accounts/create", opened.http, opened.body);
+    const failure = payscribeFailureLog("collections/virtual-accounts/create", opened.http, opened.body, opened.raw);
     const customer = customerAccountError(failure.clean);
     const checked = new Date().toISOString();
     const admin = [

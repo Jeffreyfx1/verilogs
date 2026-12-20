@@ -11,6 +11,7 @@ import {
   readPayscribeEnv,
   readPayscribeVerification,
   payscribeAuthState,
+  payscribeProviderNote,
   payscribeRequestSignature,
   verifyPayscribeWebhook,
 } from "@/lib/payscribe";
@@ -128,6 +129,11 @@ test("outbound signing uses the published five-line string and does not replace 
     nonce: "abc123noncehex0000",
   }), expected);
   assert.equal(payscribeOutboundSecret({ PAYSCRIBE_ENV: "sandbox", PAYSCRIBE_SECRET_KEY: "ps_sk_test_ok", PAYSCRIBE_SIGNING_SECRET: "pss_test_demo" }), "ps_sk_test_ok");
+  assert.equal(payscribeOutboundSecret({ PAYSCRIBE_ENV: "live", PAYSCRIBE_SECRET_KEY: "pk_live_public" }), "");
+  assert.equal(readPayscribeEnv({ PAYSCRIBE_ENV: "live", PAYSCRIBE_SECRET_KEY: "pk_live_public" }).checkoutReady, false);
+  assert.equal(payscribeProviderNote({ status: false, errors: { "customer.phone": ["The phone format is invalid."] } }), "customer.phone: The phone format is invalid.");
+  assert.match(payscribeProviderNote("<html><body>Bad Request</body></html>"), /Bad Request/);
+  assert.equal(payscribeProviderNote("<html>bearer ps_sk_live_secret</html>").includes("ps_sk_live_"), false);
   assert.equal(payscribeAuthState(200, { status: false, description: "Your server IP address (1.2.3.4) is not whitelisted", status_code: 403 }), "rejected");
   assert.equal(payscribeAuthState(200, { status: false, description: "Request signing is turned on for this API key, so X-Payscribe-Timestamp, X-Payscribe-Nonce and X-Payscribe-Signature are required.", status_code: 401 }), "rejected");
   assert.equal(payscribeAuthState(404, { status: false, description: "Transaction not found", status_code: 404 }), "ok");

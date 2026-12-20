@@ -71,6 +71,7 @@ export function normalizePayscribeSecret(value: string) {
 export function payscribeKeyMode(value: string): PayscribeKeyMode {
   const key = value.trim();
   if (!key) return "unset";
+  if (/^(?:pk_|ps_pk_|ps_pub_)/i.test(key)) return "unknown";
   if (/^(?:ps_sk_test_|sk_test_)/i.test(key)) return "test";
   if (/^(?:ps_sk_live_|ps_sk_prod_|sk_live_)/i.test(key)) return "live";
   return "unknown";
@@ -86,6 +87,7 @@ export function readPayscribeEnv(env: NodeJS.ProcessEnv = process.env): Payscrib
   let reason = "";
   if (!mode) reason = "PAYSCRIBE_ENV must be sandbox or live.";
   else if (!secret) reason = "PAYSCRIBE_SECRET_KEY is not set.";
+  else if (/^(?:pk_|ps_pk_|ps_pub_)/i.test(secret)) reason = "PAYSCRIBE_SECRET_KEY is a public key. The private secret is required.";
   else if (secretKeyMode !== "unknown" && secretKeyMode !== expected) reason = mode === "sandbox" ? "PAYSCRIBE_ENV is sandbox, but the secret key is a live key." : "PAYSCRIBE_ENV is live, but the secret key is a test key.";
   return {
     mode,
@@ -146,12 +148,28 @@ export function sanitizePayscribeText(value: unknown) {
     .slice(0, 220);
 }
 
+function errorLines(value: unknown, prefix = "", depth = 0): string[] {
+  if (depth > 3) return [];
+  if (typeof value === "string" && value.trim()) return [prefix ? `${prefix}: ${value.trim()}` : value.trim()];
+  if (typeof value === "number" || typeof value === "boolean") return prefix ? [`${prefix}: ${value}`] : [];
+  if (Array.isArray(value)) return value.flatMap((item) => errorLines(item, prefix, depth + 1));
+  const row = asRecord(value);
+  if (!row) return [];
+  return Object.entries(row).flatMap(([key, item]) => errorLines(item, prefix ? `${prefix}.${key}` : key, depth + 1));
+}
+
 export function payscribeProviderNote(body: unknown) {
+  if (typeof body === "string") return sanitizePayscribeText(body.replace(/<[^>]+>/g, " "));
   const root = asRecord(body);
   if (!root) return "";
   const description = typeof root.description === "string" ? root.description : "";
   const message = typeof root.message === "string" ? root.message : "";
-  return sanitizePayscribeText(description || message);
+  const title = typeof root.title === "string" ? root.title : "";
+  const detail = typeof root.detail === "string" ? root.detail : "";
+  const code = Number(root.status_code);
+  const failed = root.status === false || root.status === "false" || (Number.isFinite(code) && code >= 400);
+  const extra = failed ? [...errorLines(root.errors), ...errorLines(typeof root.message === "object" ? root.message : null)].slice(0, 6).join(" ") : "";
+  return sanitizePayscribeText([description, message, title, detail, extra].filter(Boolean).join(" "));
 }
 
 /** A missing transaction on the auth probe is accepted. A 401, 403, IP block, or signing refusal is not. */

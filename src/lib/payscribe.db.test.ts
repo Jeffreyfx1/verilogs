@@ -289,6 +289,51 @@ test("a signing secret signs the create request, and a dashboard that has signin
   }
 });
 
+test("a validation error without a description is stored for admin and not shown in full to the customer", async () => {
+  useSandbox();
+  await seed("usr_ps_errors");
+  setPayscribeFetcher(async () => new Response(JSON.stringify({
+    status: false,
+    errors: { "customer.phone": ["The phone format is invalid."] },
+  }), { status: 400, headers: { "Content-Type": "application/json" } }));
+  try {
+    const missing = await createPayscribeBankTransfer({
+      userId: "usr_ps_errors", email: "ada@example.com", name: "Ada Lovelace", phone: "08031234567", credit: 2000, charge: 2000, productId: "",
+    });
+    assert.match(missing.error, /Nigerian phone number/i);
+    assert.equal(missing.error.includes("format is invalid"), false);
+    assert.equal(missing.account, "");
+    const sql = await getSql();
+    const row = await sql.query<{ status: string; detail: string }>("select status, detail from shop_deposits where reference = $1", [missing.reference]);
+    assert.equal(row[0]?.status, "failed");
+    assert.match(row[0]?.detail || "", /HTTP 400/);
+    assert.match(row[0]?.detail || "", /phone format is invalid/i);
+    assert.equal(await balance("usr_ps_errors"), 0);
+  } finally {
+    setPayscribeFetcher(null);
+  }
+});
+
+test("a non-JSON rejection is stored as sanitized text and does not invent an account", async () => {
+  useSandbox();
+  await seed("usr_ps_html");
+  setPayscribeFetcher(async () => new Response("<html><body>Bad Request</body></html>", { status: 400, headers: { "Content-Type": "text/html" } }));
+  try {
+    const missing = await createPayscribeBankTransfer({
+      userId: "usr_ps_html", email: "ada@example.com", name: "Ada Lovelace", phone: "08031234567", credit: 2000, charge: 2000, productId: "",
+    });
+    assert.match(missing.error, /bank account could not be created/i);
+    assert.equal(missing.account, "");
+    const sql = await getSql();
+    const row = await sql.query<{ detail: string }>("select detail from shop_deposits where reference = $1", [missing.reference]);
+    assert.match(row[0]?.detail || "", /HTTP 400/);
+    assert.match(row[0]?.detail || "", /Bad Request/);
+    assert.equal(await balance("usr_ps_html"), 0);
+  } finally {
+    setPayscribeFetcher(null);
+  }
+});
+
 test("an IP allowlist refusal is stored for an admin and is not shown as a bank account", async () => {
   useSandbox();
   await seed("usr_ps_ip");
