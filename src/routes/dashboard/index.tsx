@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 
 import { Glyph, glyph } from "@/components/icons";
@@ -92,47 +92,46 @@ const quick = [
 
 function PromoCarousel() {
   const trackRef = useRef<HTMLDivElement>(null);
-  const indexRef = useRef(0);
-  const paused = useRef(false);
-  const [active, setActive] = useState(0);
+  const drag = useRef<{ x: number; left: number } | null>(null);
+  const dragged = useRef(false);
 
-  const step = () => {
-    const el = trackRef.current;
-    const first = el?.children[0] as HTMLElement | undefined;
-    return first ? first.offsetWidth + 12 : 1;
-  };
-
-  const goTo = (i: number) => {
-    trackRef.current?.scrollTo({ left: i * step(), behavior: "smooth" });
-  };
-
-  // auto-slide
-  useEffect(() => {
-    const id = window.setInterval(() => {
-      if (paused.current) return;
-      goTo((indexRef.current + 1) % slides.length);
-    }, 4500);
-    return () => window.clearInterval(id);
-  }, []);
-
-  const onScroll = () => {
+  const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.pointerType !== "mouse") return;
     const el = trackRef.current;
     if (!el) return;
-    const i = Math.min(slides.length - 1, Math.max(0, Math.round(el.scrollLeft / step())));
-    indexRef.current = i;
-    setActive(i);
+    drag.current = { x: event.clientX, left: el.scrollLeft };
+    dragged.current = false;
+    el.setPointerCapture(event.pointerId);
+  };
+  const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    const el = trackRef.current;
+    const start = drag.current;
+    if (!el || !start) return;
+    const dx = event.clientX - start.x;
+    if (Math.abs(dx) > 6) dragged.current = true;
+    el.scrollLeft = start.left - dx;
+  };
+  const endDrag = (event: PointerEvent<HTMLDivElement>) => {
+    if (!drag.current) return;
+    drag.current = null;
+    if (trackRef.current?.hasPointerCapture(event.pointerId)) trackRef.current.releasePointerCapture(event.pointerId);
   };
 
   return (
-    <div>
-      <div className="min-w-0 max-w-full overflow-hidden">
+    <div className="min-w-0 max-w-full overflow-hidden">
       <div
         ref={trackRef}
-        onScroll={onScroll}
-        onPointerDown={() => (paused.current = true)}
-        onPointerUp={() => window.setTimeout(() => (paused.current = false), 3000)}
-        onPointerCancel={() => (paused.current = false)}
-        className="no-scrollbar flex w-full min-w-0 snap-x snap-mandatory gap-3 overflow-x-auto"
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
+        onClickCapture={(event) => {
+          if (!dragged.current) return;
+          event.preventDefault();
+          event.stopPropagation();
+          dragged.current = false;
+        }}
+        className="no-scrollbar flex w-full min-w-0 cursor-grab snap-x snap-mandatory gap-3 overflow-x-auto active:cursor-grabbing"
       >
         {slides.map((s) => (
           <Link
@@ -168,22 +167,6 @@ function PromoCarousel() {
             </span>
           </Link>
         ))}
-      </div>
-
-      {/* DOTS */}
-      <div className="mt-2.5 flex items-center justify-center gap-1.5">
-        {slides.map((s, i) => (
-          <button
-            key={s.id}
-            type="button"
-            aria-label={`Go to slide ${i + 1}`}
-            onClick={() => goTo(i)}
-            className={`h-1.5 rounded-full transition-all ${
-              i === active ? "w-5 bg-[#286D86]" : "w-1.5 bg-[#286D86]/30"
-            }`}
-          />
-        ))}
-      </div>
       </div>
     </div>
   );

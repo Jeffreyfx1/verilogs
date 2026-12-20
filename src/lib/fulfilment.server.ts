@@ -1,4 +1,5 @@
 import { getSql } from "@/lib/db";
+import { getatextRequestKey } from "@/lib/getatext-key";
 import { mergeMessages, parseFiveSimCheck, parseGetatextStatus, parseGetatextWebhook, type SmsMessage } from "@/lib/fulfilment";
 import { uid } from "@/lib/money";
 
@@ -98,8 +99,9 @@ export async function saveFulfilmentMessages(orderId: string, messages: SmsMessa
 export async function pullProviderSms(input: { provider: string; apiKey: string; providerRef: string }): Promise<{ supported: boolean; error: string; phone: string; status: string; messages: SmsMessage[]; terminal: boolean }> {
   const host = input.provider.toLowerCase();
   const id = input.providerRef.replace(/[^\w.-]/g, "");
-  if (!input.apiKey || !id) return { supported: false, error: "This order has no provider reference to check.", phone: "", status: "", messages: [], terminal: false };
+  if (!id) return { supported: false, error: "This order has no provider reference to check.", phone: "", status: "", messages: [], terminal: false };
   if (host.includes("5sim.net")) {
+    if (!input.apiKey) return { supported: false, error: "This order has no provider reference to check.", phone: "", status: "", messages: [], terminal: false };
     let res: Response;
     try {
       res = await fetch(`https://5sim.net/v1/user/check/${encodeURIComponent(id)}`, {
@@ -115,11 +117,13 @@ export async function pullProviderSms(input: { provider: string; apiKey: string;
     return { supported: true, error: "", ...parsed };
   }
   if (host.includes("getatext.com")) {
+    const key = getatextRequestKey(input.apiKey);
+    if (!key) return { supported: false, error: "This order has no provider reference to check.", phone: "", status: "", messages: [], terminal: false };
     let res: Response;
     try {
       res = await fetch("https://getatext.com/api/v1/rental-status", {
         method: "POST",
-        headers: { Auth: input.apiKey, Accept: "application/json", "Content-Type": "application/json" },
+        headers: { Auth: key, Accept: "application/json", "Content-Type": "application/json" },
         body: JSON.stringify({ id: Number(id) || id }),
         signal: AbortSignal.timeout(12000),
       });

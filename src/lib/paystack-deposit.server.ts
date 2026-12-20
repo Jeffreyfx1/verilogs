@@ -389,7 +389,7 @@ export async function settlePaystackDeposit(input: { verified: VerifiedPaystack;
 
 export async function verifyPaystack(reference: string): Promise<{ ok: true; verified: VerifiedPaystack } | { ok: false; state: "pending" | "failed" | "unavailable"; message: string }> {
   const secret = process.env.PAYSTACK_SECRET_KEY;
-  if (!secret) return { ok: false, state: "unavailable", message: "Paystack is not connected yet." };
+  if (!secret) return { ok: false, state: "unavailable", message: "This older Paystack deposit was not checked. The historical Paystack secret is not set, so the wallet was not changed." };
   let res: Response;
   try {
     res = await fetch("https://api.paystack.co/transaction/verify/" + encodeURIComponent(reference), {
@@ -438,7 +438,7 @@ export async function listRecoverableDepositReferences() {
   const sql = await getSql();
   const rows = await sql.query<{ reference: string }>(
     `select reference from shop_deposits
-     where coalesce(provider, 'paystack') <> 'flutterwave'
+     where coalesce(provider, 'paystack') = 'paystack'
        and (status in ('awaiting', 'pending_credit')
         or (status = 'needs_reconciliation' and manual_ref = '' and ledger_ref = ''))
      order by updated_at asc
@@ -502,22 +502,22 @@ export async function listDeposits() {
     sql.query<DepositRow>("select * from shop_deposits order by updated_at desc limit 80"),
     readAccounts(),
     sql.query<{ event_key: string; status: string; created_at: string }>(
-      "select event_key, status, created_at from shop_webhook_events where provider in ('paystack', 'flutterwave') order by created_at desc limit 200",
+      "select event_key, status, created_at from shop_webhook_events where provider in ('paystack', 'flutterwave', 'payscribe') order by created_at desc limit 200",
     ),
     sql.query<{ key: string; status: string; order_id: string }>(
-      "select key, status, order_id from shop_idempotency where key like 'paystack:%' or key like 'flutterwave:%' order by created_at desc limit 200",
+      "select key, status, order_id from shop_idempotency where key like 'paystack:%' or key like 'flutterwave:%' or key like 'payscribe:%' order by created_at desc limit 200",
     ),
     sql.query<{ user_id: string; balance: number }>("select user_id, balance from shop_balances"),
     sql.query<{ user_id: string; total: number }>("select user_id, coalesce(sum(amount), 0)::int as total from shop_ledger group by user_id"),
     sql.query<{ admin_id: string; target: string; created_at: string }>(
-      "select admin_id, target, created_at from shop_admin_log where action in ('paystack.reconcile', 'flutterwave.reconcile') order by created_at desc limit 200",
+      "select admin_id, target, created_at from shop_admin_log where action in ('paystack.reconcile', 'flutterwave.reconcile', 'payscribe.reconcile') order by created_at desc limit 200",
     ),
   ]);
   const balanceOf = new Map(balances.map((row) => [row.user_id, Number(row.balance) || 0]));
   const ledgerOf = new Map(ledgerSums.map((row) => [row.user_id, Number(row.total) || 0]));
   return rows.map((row): DepositView => {
     const hook = hooks.find((item) => item.event_key === row.reference);
-    const purchase = purchases.find((item) => item.key === `paystack:${row.reference}` || item.key === `flutterwave:${row.reference}`);
+    const purchase = purchases.find((item) => item.key === `paystack:${row.reference}` || item.key === `flutterwave:${row.reference}` || item.key === `payscribe:${row.reference}`);
     const audit = audits.find((item) => item.target === row.reference || item.target.startsWith(`${row.reference} `));
     const balance = balanceOf.get(row.user_id) || 0;
     const ledgerTotal = ledgerOf.get(row.user_id) || 0;
@@ -554,6 +554,39 @@ export async function listDeposits() {
       ledgerTotal,
       ledgerAgrees: balance === ledgerTotal,
       lastAudit: audit ? `${audit.admin_id} · ${stamp(audit.created_at)} · ${audit.target}` : "",
+    };
+  });
+}
+
+/** Every SQL wallet that does not equal its ledger. Read only. Balances are not changed. */
+export async function listLedgerGaps() {
+  const sql = await getSql();
+  const [rows, accounts] = await Promise.all([
+    sql.query<{ user_id: string; balance: number; total: number }>(
+      `select b.user_id, b.balance::int as balance, coalesce(l.total, 0)::int as total
+       from shop_balances b
+       left join (
+         select user_id, coalesce(sum(amount), 0)::int as total
+         from shop_ledger
+         group by user_id
+       ) l on l.user_id = b.user_id
+       where b.balance <> coalesce(l.total, 0)
+       order by abs(b.balance - coalesce(l.total, 0)) desc`,
+    ),
+    readAccounts(),
+  ]);
+  const people = new Map(accounts.map((item) => [item.id, item]));
+  return rows.map((row) => {
+    const person = people.get(row.user_id);
+    const balance = Number(row.balance) || 0;
+    const ledger = Number(row.total) || 0;
+    return {
+      userId: row.user_id,
+      email: person?.email || "",
+      name: person?.name || "",
+      balance,
+      ledger,
+      difference: balance - ledger,
     };
   });
 }
@@ -667,7 +700,7 @@ export async function depositExceptionSummary() {
        count(*) filter (where status in ('rejected', 'failed'))::int as failures,
        coalesce(sum(duplicates), 0)::int as duplicates
      from shop_webhook_events
-     where provider in ('paystack', 'flutterwave')`,
+     where provider in ('paystack', 'flutterwave', 'payscribe')`,
   );
   const mismatch = await sql.query<{ n: number }>(
     `select count(*)::int as n from shop_balances b
@@ -675,7 +708,7 @@ export async function depositExceptionSummary() {
      where b.balance <> coalesce(l.total, 0)`,
   );
   const last = await sql.query<{ target: string; created_at: string | Date }>(
-    "select target, created_at from shop_admin_log where action in ('paystack.recover', 'flutterwave.recover') order by created_at desc limit 1",
+    "select target, created_at from shop_admin_log where action in ('paystack.recover', 'flutterwave.recover', 'payscribe.recover') order by created_at desc limit 1",
   );
   const row = rows[0];
   return {

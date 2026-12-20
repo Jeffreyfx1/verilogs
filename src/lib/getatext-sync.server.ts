@@ -3,6 +3,7 @@ import { getSql } from "@/lib/db";
 import { readGetaTextAreaStock, readGetaTextPrices, resolveGetaTextStock } from "@/lib/import-source";
 import { customerPrice, profitsOf, type FixedProfits } from "@/lib/pricing";
 import { updateGetaTextUsaQuote } from "@/lib/product-rows.server";
+import { getatextRequestKey } from "@/lib/getatext-key";
 
 type FetchLike = typeof fetch;
 
@@ -21,7 +22,7 @@ function usaProviders(providers: Provider[]) {
 async function providerKey(id: string) {
   const sql = await getSql();
   const rows = await sql<{ api_key: string }>`select api_key from provider_keys where provider_id = ${id}`;
-  return String(rows[0]?.api_key || "").trim();
+  return getatextRequestKey(String(rows[0]?.api_key || ""));
 }
 
 function catalogueOf(payload: unknown): CatalogueRow[] {

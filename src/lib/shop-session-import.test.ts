@@ -14,7 +14,8 @@ test("shop session calls keep the TanStack server cookie import", () => {
   const pub = src.slice(src.indexOf("export async function publicIntegrationStatus"), src.indexOf("export async function adminIntegrationStatus"));
   assert.equal(pub.includes("flutterwaveReason"), false);
   assert.equal(pub.includes("FLW_SECRET"), false);
-  assert.match(pub, /customerCanFund/);
+  assert.match(pub, /customerCanFundPayscribe/);
+  assert.match(pub, /provider: "payscribe"/);
   assert.equal(pub.includes("payscribeReason"), false);
   assert.equal(pub.includes("PAYSCRIBE_SECRET"), false);
   assert.match(pub, /provider/);
@@ -41,6 +42,15 @@ test("shop session calls keep the TanStack server cookie import", () => {
   assert.match(wallet, /I've made payment/);
   assert.match(wallet, /Pay with Payscribe/);
   assert.equal(wallet.includes("PAYSCRIBE_SECRET"), false);
+  assert.equal(wallet.includes("beginFlutterwave"), false);
+  const extra = readFileSync(new URL("../routes/dashboard/extra.tsx", import.meta.url), "utf8");
+  assert.equal(extra.includes("beginFlutterwave"), false);
+  assert.match(extra, /beginPayscribe/);
+  const home = readFileSync(new URL("../routes/dashboard/index.tsx", import.meta.url), "utf8");
+  assert.equal(home.includes("setInterval"), false);
+  assert.equal(home.includes("Go to slide"), false);
+  assert.equal(src.includes("api.paystack.co/transaction/initialize"), false);
+  assert.equal(src.includes("createFlutterwaveCheckout"), false);
   const payments = readFileSync(new URL("../routes/admin/payments.tsx", import.meta.url), "utf8");
   assert.equal(payments.includes("FLW_"), false);
   assert.match(payments, /Verify payment/);

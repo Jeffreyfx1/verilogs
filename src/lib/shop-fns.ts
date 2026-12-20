@@ -361,11 +361,11 @@ const emptyWallets = {
 export const depositDesk = createServerFn({ method: "GET" }).handler(async () => {
   const { adminContext } = await core();
   const admin = await adminContext();
-  if (!admin) return { error: "Only an admin can do that.", rows: [] as Awaited<ReturnType<typeof import("@/lib/paystack-deposit.server").listDeposits>>, summary: emptyDepositSummary, wallets: emptyWallets };
-  const { listDeposits, depositExceptionSummary } = await import("@/lib/paystack-deposit.server");
+  if (!admin) return { error: "Only an admin can do that.", rows: [] as Awaited<ReturnType<typeof import("@/lib/paystack-deposit.server").listDeposits>>, summary: emptyDepositSummary, wallets: emptyWallets, gaps: [] as Awaited<ReturnType<typeof import("@/lib/paystack-deposit.server").listLedgerGaps>> };
+  const { listDeposits, depositExceptionSummary, listLedgerGaps } = await import("@/lib/paystack-deposit.server");
   const { inspectWalletStores } = await import("@/lib/shop-wallet.server");
-  const [rows, summary, wallets] = await Promise.all([listDeposits(), depositExceptionSummary(), inspectWalletStores()]);
-  return { error: null as string | null, rows, summary, wallets };
+  const [rows, summary, wallets, gaps] = await Promise.all([listDeposits(), depositExceptionSummary(), inspectWalletStores(), listLedgerGaps()]);
+  return { error: null as string | null, rows, summary, wallets, gaps };
 });
 
 export const reconcileDeposit = createServerFn({ method: "POST" })

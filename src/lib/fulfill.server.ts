@@ -1,4 +1,5 @@
 import { nairaCost, type Product, type Provider } from "@/lib/catalog";
+import { getatextRequestKey } from "@/lib/getatext-key";
 import { instakingOrderFields, instakingPost, isInstakingHost, readSmmDetail } from "@/lib/instaking";
 import { easternWallToIso } from "@/lib/number-live";
 import { SMM_CLOSED, smmSalesOpen } from "@/lib/purchase-history";
@@ -94,8 +95,7 @@ async function readBody(res: Response) {
 }
 
 export async function placeOnProvider(input: { product: Product; provider: Provider; apiKey: string; phone: string; amount: number; detail?: string; clientReference?: string }): Promise<Placement> {
-  const { product, provider, apiKey } = input;
-  if (!apiKey) return { ok: false, error: "This API has no key saved, so the order was not sent and the wallet was not charged." };
+  const { product, provider } = input;
   const host = (() => {
     try {
       return new URL(provider.baseUrl).hostname;
@@ -103,6 +103,9 @@ export async function placeOnProvider(input: { product: Product; provider: Provi
       return "";
     }
   })();
+  const getatextHost = /(^|\.)getatext\.com$/i.test(host);
+  const apiKey = getatextHost ? getatextRequestKey(input.apiKey) : input.apiKey;
+  if (!apiKey) return { ok: false, error: "This API has no key saved, so the order was not sent and the wallet was not charged." };
   const five = host.endsWith("5sim.net") || /5sim/i.test(provider.name);
   const sme = host.endsWith("smeapi.com.ng");
   const cost = product.variable ? input.amount : nairaCost(product.cost, provider.currency, provider.usdRate);

@@ -23,6 +23,7 @@ import { mergeServicePrices } from "@/lib/service-search";
 import { isPureGreeting, mentionedCountry, mentionedService } from "@/lib/vera-mind";
 import { applyLiveToOrder, getatextCancelResult, mapGetaTextRental, orderIsOpen } from "@/lib/number-live";
 import { placeOnProvider } from "@/lib/fulfill.server";
+import { getatextRequestKey } from "@/lib/getatext-key";
 import { RAKIB_ORDER_HELD, RAKIB_RETRY, RAKIB_UNSAVED, RAKIB_WALLET_HELD } from "@/lib/rakib";
 import {
   clearProducts,
@@ -1358,7 +1359,7 @@ async function syncUsaOrder(doc: Data, orderId: string) {
   const order = doc.orders.find((item) => item.id === orderId);
   if (!order || order.category !== "usa" || !orderIsOpen(order)) return doc;
   const provider = doc.providers.find((item) => item.enabled && /getatext\.com/i.test(item.baseUrl || ""));
-  const key = provider ? await readProviderKey(provider.id) : "";
+  const key = getatextRequestKey(provider ? await readProviderKey(provider.id) : "");
   const ref = String(order.providerOrderId || "").replace(/[^\d]/g, "");
   if (!key || !ref) return doc;
   try {
@@ -1395,7 +1396,7 @@ export async function cancelUsaNumber(orderId: string) {
   if (order.status === "refunded") return { error: null, state: projectShop(doc, session.userId, session.draft) };
   if (!orderIsOpen(order)) return { error: "This number is no longer active. Nothing was refunded.", state: projectShop(doc, session.userId, session.draft) };
   const provider = doc.providers.find((item) => item.enabled && /getatext\.com/i.test(item.baseUrl || ""));
-  const key = provider ? await readProviderKey(provider.id) : "";
+  const key = getatextRequestKey(provider ? await readProviderKey(provider.id) : "");
   const ref = String(order.providerOrderId || "").replace(/[^\d]/g, "");
   if (!key || !ref) return { error: "This number has no reference, so it was not cancelled.", state: null };
   let checked: Response;
@@ -2009,42 +2010,8 @@ export async function creditFromWebhook(raw: string, signature: string | null) {
   });
 }
 
-export async function startPaystack(amount: number, productId = "") {
-  const n = Math.round(amount);
-  if (n < 100 || n > 500000) return { error: "Amount must be between ₦100 and ₦500,000." };
-  const secret = process.env.PAYSTACK_SECRET_KEY;
-  if (!secret) return { error: "Paystack is not connected yet. Add the secret key on Render, then try again." };
-  const session = await readSession();
-  if (!session.userId) return { error: "Sign in first." };
-  const doc = await loadLight();
-  const user = doc.users.find((u) => u.id === session.userId);
-  if (!user) return { error: "Sign in first." };
-  const quote = topupQuote(n, doc.settings);
-  if (quote.pay > 2000000) return { error: "That top up plus the site charge is too large." };
-  const reference = "vl_" + crypto.randomUUID().replace(/-/g, "").slice(0, 16);
-  const { markDepositFailed, recordDepositIntent } = await import("@/lib/paystack-deposit.server");
-  await recordDepositIntent({ reference, userId: user.id, credit: quote.credit, charge: quote.pay, productId });
-  const origin = (process.env.APP_URL || getRequestUrl().origin).replace(/\/$/, "");
-  const back = productId ? `${origin}/dashboard/wallet?product=${encodeURIComponent(productId)}` : `${origin}/dashboard/wallet`;
-  const res = await fetch("https://api.paystack.co/transaction/initialize", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${secret}`, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      email: user.email,
-      amount: quote.pay * 100,
-      reference,
-      currency: "NGN",
-      channels: ["bank_transfer", "bank", "card", "ussd"],
-      callback_url: back,
-      metadata: { userId: user.id, credit: String(quote.credit), productId: productId || "" },
-    }),
-  });
-  const body = (await res.json()) as { status?: boolean; message?: string; data?: { authorization_url?: string } };
-  if (!body.status || !body.data?.authorization_url) {
-    await markDepositFailed(reference, body.message || "Paystack refused the payment.");
-    return { error: body.message || "Paystack refused the payment." };
-  }
-  return { url: body.data.authorization_url, reference };
+export async function startPaystack(_amount: number, _productId = "") {
+  return { error: "Wallet funding is temporarily unavailable. Please try again later." };
 }
 
 async function rememberFlutterwaveCredit(settled: { status: string; userId: string; amount: number; applied: boolean; balance: number; productId: string; reference: string; message: string }) {
@@ -2081,54 +2048,12 @@ async function rememberFlutterwaveCredit(settled: { status: string; userId: stri
   });
 }
 
-export async function startFlutterwave(amount: number, productId = "") {
-  const n = Math.round(amount);
-  if (n < 100 || n > 500000) return { error: "Amount must be between ₦100 and ₦500,000.", url: "", reference: "" };
-  const session = await readSession();
-  if (!session.userId) return { error: "Sign in first.", url: "", reference: "" };
-  const doc = await loadLight();
-  const user = doc.users.find((item) => item.id === session.userId);
-  if (!user) return { error: "Sign in first.", url: "", reference: "" };
-  if (!user.email) return { error: "Add an email to your account before paying with Flutterwave.", url: "", reference: "" };
-  const quote = topupQuote(n, doc.settings);
-  if (quote.pay > 2000000) return { error: "That top up plus the site charge is too large.", url: "", reference: "" };
-  const origin = (process.env.APP_URL || getRequestUrl().origin).replace(/\/$/, "");
-  const params = new URLSearchParams({ gateway: "flutterwave" });
-  if (productId) params.set("product", productId);
-  const { createFlutterwaveCheckout } = await import("@/lib/flutterwave.server");
-  return createFlutterwaveCheckout({
-    userId: user.id,
-    email: user.email,
-    name: user.name || "",
-    phone: user.phone || "",
-    credit: quote.credit,
-    charge: quote.pay,
-    productId,
-    redirectUrl: `${origin}/dashboard/wallet?${params}`,
-  });
+export async function startFlutterwave(_amount: number, _productId = "") {
+  return { error: "Wallet funding is temporarily unavailable. Please try again later.", url: "", reference: "" };
 }
 
-export async function startFlutterwaveTransfer(amount: number, productId = "") {
-  const n = Math.round(amount);
-  if (n < 100 || n > 500000) return { error: "Amount must be between ₦100 and ₦500,000.", reference: "", credit: 0, charge: 0, account: "", bank: "", accountName: "", transferAmount: 0, expiresAt: "", expiresMs: null, note: "", phase: "failed" as const, label: "Payment failed" };
-  const session = await readSession();
-  if (!session.userId) return { error: "Sign in first.", reference: "", credit: 0, charge: 0, account: "", bank: "", accountName: "", transferAmount: 0, expiresAt: "", expiresMs: null, note: "", phase: "failed" as const, label: "Payment failed" };
-  const doc = await loadLight();
-  const user = doc.users.find((item) => item.id === session.userId);
-  if (!user) return { error: "Sign in first.", reference: "", credit: 0, charge: 0, account: "", bank: "", accountName: "", transferAmount: 0, expiresAt: "", expiresMs: null, note: "", phase: "failed" as const, label: "Payment failed" };
-  if (!user.email) return { error: "Add an email to your account before paying with Flutterwave.", reference: "", credit: 0, charge: 0, account: "", bank: "", accountName: "", transferAmount: 0, expiresAt: "", expiresMs: null, note: "", phase: "failed" as const, label: "Payment failed" };
-  const quote = topupQuote(n, doc.settings);
-  if (quote.pay > 2000000) return { error: "That top up plus the site charge is too large.", reference: "", credit: 0, charge: 0, account: "", bank: "", accountName: "", transferAmount: 0, expiresAt: "", expiresMs: null, note: "", phase: "failed" as const, label: "Payment failed" };
-  const { createFlutterwaveBankTransfer } = await import("@/lib/flutterwave.server");
-  return createFlutterwaveBankTransfer({
-    userId: user.id,
-    email: user.email,
-    name: user.name || "",
-    phone: user.phone || "",
-    credit: quote.credit,
-    charge: quote.pay,
-    productId,
-  });
+export async function startFlutterwaveTransfer(_amount: number, _productId = "") {
+  return { error: "Wallet funding is temporarily unavailable. Please try again later.", reference: "", credit: 0, charge: 0, account: "", bank: "", accountName: "", transferAmount: 0, expiresAt: "", expiresMs: null, note: "", phase: "failed" as const, label: "Payment failed" };
 }
 
 export async function openFlutterwaveTransfer(reference: string) {
@@ -2447,23 +2372,9 @@ async function adminReconcileFlutterwave(adminId: string, reference: string, mod
 }
 
 export async function publicIntegrationStatus() {
-  const provider = activeDepositProvider();
-  const flutterwave = readFlutterwaveEnv();
-  let flutterwaveAuth: "ok" | "rejected" | "unreachable" | "skipped" = "skipped";
-  if (provider === "flutterwave" && flutterwave.secretKeySet) {
-    try {
-      const { probeFlutterwaveAuth } = await import("@/lib/flutterwave.server");
-      flutterwaveAuth = (await probeFlutterwaveAuth()).state;
-    } catch (err) {
-      const name = err instanceof Error ? err.name : "Error";
-      const message = (err instanceof Error ? err.message : "failed").replace(/[\r\n]/g, " ").slice(0, 180);
-      console.error(`shop endpoint=GET /_serverFn/hostStatus status=200 name=${name} message=${message}`);
-      flutterwaveAuth = "unreachable";
-    }
-  }
   const payscribe = readPayscribeEnv();
   let payscribeAuth: "ok" | "rejected" | "unreachable" | "skipped" = "skipped";
-  if (provider === "payscribe" && payscribe.secretKeySet) {
+  if (payscribe.secretKeySet) {
     try {
       const { probePayscribeAuth } = await import("@/lib/payscribe.server");
       payscribeAuth = (await probePayscribeAuth()).state;
@@ -2474,14 +2385,12 @@ export async function publicIntegrationStatus() {
       payscribeAuth = "unreachable";
     }
   }
-  const flutterwaveFunding = customerCanFund(flutterwave, flutterwaveAuth);
-  const payscribeFunding = customerCanFundPayscribe(payscribe, payscribeAuth);
-  const funding = provider === "payscribe" ? payscribeFunding : provider === "paystack" ? !!process.env.PAYSTACK_SECRET_KEY : flutterwaveFunding;
   return {
     google: !!(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET),
-    funding,
-    flutterwave: provider === "flutterwave" && flutterwaveFunding,
-    provider,
+    funding: customerCanFundPayscribe(payscribe, payscribeAuth),
+    flutterwave: false,
+    provider: "payscribe" as const,
+    release: String(process.env.RENDER_GIT_COMMIT || "").slice(0, 40),
   };
 }
 
@@ -2554,6 +2463,7 @@ export async function adminIntegrationStatus() {
     payscribePending: payscribeSignals.pendingUncredited,
     payscribeBankTransfer: payscribe.checkoutReady,
     payscribeHostedCheckout: payscribe.checkoutReady,
+    release: String(process.env.RENDER_GIT_COMMIT || "").slice(0, 40),
     encryptionKeyRequired: false as const,
   };
 }
@@ -2583,7 +2493,7 @@ export async function pullRemote(input: { url: string; apiKey?: string; provider
   if (url.protocol !== "https:" && url.protocol !== "http:") return { ok: false as const, error: "Only http and https catalogues can be pulled." };
   const blocked = airtimeImportBlock(input.kind || "", url.toString());
   if (blocked) return { ok: false as const, error: blocked };
-  const key = input.apiKey?.trim() || (input.providerId ? await readProviderKey(input.providerId) : "");
+  const storedKey = input.apiKey?.trim() || (input.providerId ? await readProviderKey(input.providerId) : "");
   const headers: Record<string, string> = { Accept: "application/json" };
   const host = url.hostname.replace(/^www\./, "");
   if (/(^|\.)getatext\.com$/i.test(host) && looksLikePurchase(url.toString())) {
@@ -2591,6 +2501,7 @@ export async function pullRemote(input: { url: string; apiKey?: string; provider
   }
   const catalogue = getatextCatalogueUrl(url.toString());
   if (catalogue) url = new URL(catalogue);
+  const key = /(^|\.)getatext\.com$/i.test(host) ? getatextRequestKey(storedKey) : storedKey;
   if (key && /(^|\.)getatext\.com$/i.test(host)) headers.Auth = key;
   else if (key && /smeapi\.com\.ng$/i.test(host)) headers.Authorization = `Token ${key}`;
   else if (key) {
@@ -2768,10 +2679,11 @@ export async function browseRemoteCatalog(input: { url: string; apiKey?: string;
     from = Math.max(0, Number(pageUrl.searchParams.get("vl_from") || 0) || 0);
   }
   pageUrl.searchParams.delete("vl_from");
-  const key = input.apiKey?.trim() || (input.providerId ? await readProviderKey(input.providerId) : "");
+  const storedKey = input.apiKey?.trim() || (input.providerId ? await readProviderKey(input.providerId) : "");
   if (looksLikePurchase(pageUrl.toString())) return emptyBrowse("That address places an order. Catalogue browse will not call it.");
   const catalogue = getatextCatalogueUrl(pageUrl.toString());
   if (catalogue) pageUrl = new URL(catalogue);
+  const key = /(^|\.)getatext\.com$/i.test(pageUrl.hostname) ? getatextRequestKey(storedKey) : storedKey;
   try {
     const probe = await probeProviderCatalogue({
       url: pageUrl.toString(),
@@ -2866,7 +2778,8 @@ export async function testCatalogConnection(input: { url: string; apiKey?: strin
   if (/(^|\.)getatext\.com$/i.test(url.hostname) && looksLikePurchase(input.url)) {
     return { error: "That address rents a number. Catalogue import will not call it.", report: null };
   }
-  const key = input.apiKey?.trim() || (input.providerId ? await readProviderKey(input.providerId) : "");
+  const storedKey = input.apiKey?.trim() || (input.providerId ? await readProviderKey(input.providerId) : "");
+  const key = /(^|\.)getatext\.com$/i.test(url.hostname) ? getatextRequestKey(storedKey) : storedKey;
   const probe = await probeProviderCatalogue({ url: url.toString(), apiKey: key, providerId: input.providerId, draft: input.setup, timeoutMs: 20000 });
   const name = doc.providers.find((item) => item.id === input.providerId)?.name || "";
   return { error: probe.ok ? null : probe.error, report: reportOf(probe, publicEndpoint(url.toString()), name) };

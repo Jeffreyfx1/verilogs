@@ -873,15 +873,15 @@ export function freshData(): Data {
     txns: [],
     tickets: [],
     faqs: [
-      { id: "f1", question: "How do I get a verification code?", answer: "Fund your wallet with Flutterwave, open Virtual numbers, pick a server, choose the service and country, then buy. The number shows up immediately and the SMS code lands on the same card." },
+      { id: "f1", question: "How do I get a verification code?", answer: "Fund your wallet with Payscribe, open Virtual numbers, pick a server, choose the service and country, then buy. The number shows up immediately and the SMS code lands on the same card." },
       { id: "f2", question: "What if the SMS never arrives?", answer: "Cancel the waiting order from your active numbers. The naira goes straight back to your wallet." },
       { id: "f3", question: "Why are data plans split by network?", answer: "MTN, Airtel, Glo, 9mobile and Smile are separate SIM catalogues. Pick the network that matches the line you are recharging." },
       { id: "f4", question: "What is Server 1, Server 2 and Server 3?", answer: "Buy a number lets you choose Server 1, Server 2 or Server 3. Each server has its own prices and stock." },
-      { id: "f5", question: "How do I add money?", answer: "Open Fund wallet and pay with Flutterwave. The naira is added after Flutterwave confirms the charge. You also get an in-app notice, and an email when mail is connected." },
+      { id: "f5", question: "How do I add money?", answer: "Open Fund wallet and pay with Payscribe. The naira is added after Payscribe confirms the charge. You also get an in-app notice, and an email when mail is connected." },
       { id: "f6", question: "How do I reach support?", answer: "Use the chat button at the bottom of the screen, or open the Telegram channel linked in Support." },
     ],
     announcements: [
-      { id: "a1", title: "Pay with Flutterwave", body: "Wallet top-ups go through Flutterwave. The balance updates when the payment is confirmed.", createdAt: "2026-11-11T09:00:00.000Z" },
+      { id: "a1", title: "Pay with Payscribe", body: "Wallet top-ups go through Payscribe. The balance updates when the payment is confirmed.", createdAt: "2026-11-11T09:00:00.000Z" },
       { id: "a2", title: "Servers stay separate", body: "Choose Server 1, Server 2 or Server 3 when you buy a number. Prices and stock are not mixed.", createdAt: "2026-11-11T09:05:00.000Z" },
     ],
     notifications: [],

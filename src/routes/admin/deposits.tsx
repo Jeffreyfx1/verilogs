@@ -111,10 +111,13 @@ function walletClass(kind: string) {
   return kind;
 }
 
+type Gap = { userId: string; email: string; name: string; balance: number; ledger: number; difference: number };
+
 function DepositsPage() {
   const [rows, setRows] = useState<Row[]>([]);
   const [summary, setSummary] = useState<Summary>(emptySummary);
   const [wallets, setWallets] = useState<Wallets>(emptyWallets);
+  const [gaps, setGaps] = useState<Gap[]>([]);
   const [reference, setReference] = useState("");
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState("");
@@ -124,6 +127,7 @@ function DepositsPage() {
       setRows(Array.isArray(res.rows) ? res.rows as Row[] : []);
       setSummary(res.summary || emptySummary);
       setWallets(res.wallets || emptyWallets);
+      setGaps(Array.isArray(res.gaps) ? res.gaps : []);
     }).catch(() => toast.error("Could not load deposits."));
   };
   useEffect(() => { load(); }, []);
@@ -133,12 +137,12 @@ function DepositsPage() {
       return;
     }
     if (mode === "credit" && !window.confirm("This credits the wallet only after the provider verifies the payment. A reference that was already credited is not added again.")) return;
-    if (mode === "manual" && !window.confirm("This keeps an existing manual credit and does not add the payment again. Flutterwave deposits cannot be marked paid this way.")) return;
+    if (mode === "manual" && !window.confirm("This keeps an existing manual credit and does not add the payment again. Payscribe and Flutterwave deposits cannot be marked paid this way.")) return;
     setBusy(ref + mode);
     reconcileDeposit({ data: { reference: ref, mode, reason } })
       .then((res) => {
         if (res.error) toast.error(res.error);
-        else toast.success(DEPOSIT_LABEL[res.status as DepositStatus] || "Checked with Paystack");
+        else toast.success(res.status ? `Checked. Status: ${res.status}` : "Checked with the provider");
         load();
       })
       .catch(() => toast.error("Could not check that payment."))
@@ -155,24 +159,33 @@ function DepositsPage() {
       .catch(() => toast.error("Could not re-check open payments."))
       .finally(() => setBusy(""));
   };
-  const mismatched = rows.filter((row) => row.email && !row.ledgerAgrees);
   return (
     <div className="space-y-4">
       <div>
         <h1 className="text-2xl font-extrabold">Payment reconciliation</h1>
-        <p className="mt-1 text-sm text-muted">New deposits are Flutterwave. Older rows stay Paystack. A wallet is credited only after the provider verifies the payment, and the same reference is credited once. Nothing is marked paid by hand.</p>
+        <p className="mt-1 text-sm text-muted">New deposits are Payscribe. Older Paystack and Flutterwave rows stay in this list and can still be searched. A wallet is credited only after the original provider verifies the payment, and the same reference is credited once. Nothing is marked paid by hand.</p>
       </div>
       <section className="rounded-card border border-line bg-card p-4 shadow-card">
         <p className="text-sm font-bold">Check a payment reference</p>
         <div className="mt-3 flex flex-wrap gap-2">
-          <input className={`${inputClass} min-w-56 flex-1`} value={reference} onChange={(e) => setReference(e.target.value)} placeholder="vl_…" />
+          <input className={`${inputClass} min-w-56 flex-1`} value={reference} onChange={(e) => setReference(e.target.value)} placeholder="ps_…, fw_… or vl_…" />
           <Button tone="soft" disabled={!!busy} onClick={() => run(reference, "check")}>{busy.endsWith("check") ? "Checking…" : "Verify with provider"}</Button>
           <Button tone="soft" disabled={!!busy} onClick={recheck}>{busy === "recheck" ? "Checking…" : "Re-check open payments"}</Button>
         </div>
         <label className="mt-3 block text-sm font-bold">Reason for a manual correction</label>
         <input className={`${inputClass} mt-1`} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Why this credit is being applied" />
       </section>
-      {mismatched.length ? <p className="text-sm font-bold text-danger">{mismatched.length} customer {mismatched.length === 1 ? "balance does" : "balances do"} not match the ledger. Nothing was changed automatically.</p> : null}
+      {gaps.length ? (
+        <section className="rounded-card border border-danger bg-card p-4 text-sm text-danger shadow-card">
+          <p className="font-bold">{gaps.length} customer {gaps.length === 1 ? "balance does" : "balances do"} not match the ledger. Nothing was changed automatically.</p>
+          <p className="mt-1 text-xs">Each line is that customer's stored wallet minus the sum of their ledger. No credit or debit was applied.</p>
+          <div className="mt-2 space-y-1 text-xs">
+            {gaps.map((row) => (
+              <p key={row.userId}>{row.email || row.name || row.userId}: wallet {naira(row.balance)}, ledger {naira(row.ledger)}, difference {naira(row.difference)}.</p>
+            ))}
+          </div>
+        </section>
+      ) : null}
       <section className="rounded-card border border-line bg-card p-4 text-xs text-muted shadow-card">
         <p className="text-sm font-bold text-ink">What still needs attention</p>
         <dl className="mt-2 grid gap-1 sm:grid-cols-2">
@@ -213,8 +226,10 @@ function DepositsPage() {
       <div className="space-y-3">
         {rows.map((row) => {
           const open = row.status !== "credited" && row.status !== "failed";
-          const flutterwave = (row.provider || "paystack") === "flutterwave";
-          const verified = flutterwave ? row.gatewayStatus === "successful" : row.paystackStatus === "success";
+          const providerName = row.provider === "payscribe" ? "Payscribe" : row.provider === "flutterwave" ? "Flutterwave" : "Paystack";
+          const payscribe = providerName === "Payscribe";
+          const flutterwave = providerName === "Flutterwave";
+          const verified = payscribe || flutterwave ? row.gatewayStatus === "successful" : row.paystackStatus === "success";
           const uncredited = verified && row.status === "needs_reconciliation" && !row.ledgerRef && !row.manualRef;
           const reconciliation = row.status === "needs_reconciliation" ? "Verification required" : row.status === "pending_credit" ? "Reconciliation in progress" : row.status === "credited" ? "Settled" : row.status === "failed" ? "Failed" : "Pending";
           return (
@@ -228,14 +243,14 @@ function DepositsPage() {
                 <p className="font-extrabold">{naira(row.credit || row.paystackAmount)} <span className="text-xs font-bold text-muted">NGN</span></p>
               </div>
               <dl className="mt-3 grid gap-1 text-xs text-muted sm:grid-cols-2">
-                <div>Provider: <span className="font-bold text-ink">{flutterwave ? "Flutterwave" : "Paystack"}</span></div>
-                <div>Payment status: <span className="font-bold text-ink">{flutterwave ? (row.gatewayStatus || "not verified") : (row.paystackStatus || "not verified")}</span></div>
+                <div>Provider: <span className="font-bold text-ink">{providerName}</span></div>
+                <div>Payment status: <span className="font-bold text-ink">{payscribe || flutterwave ? (row.gatewayStatus || "not verified") : (row.paystackStatus || "not verified")}</span></div>
                 <div>Currency: <span className="font-bold text-ink">{row.currency || "NGN"}</span></div>
                 <div>Wallet credit: <span className="font-bold text-ink">{DEPOSIT_LABEL[row.status] || row.status}</span></div>
-                {flutterwave ? <div>Flutterwave transaction: <span className="font-bold text-ink">{row.gatewayTxId || "Not stored yet"}</span></div> : null}
-                {flutterwave ? <div>Flutterwave reference: <span className="font-bold text-ink">{row.gatewayRef || "Not stored yet"}</span></div> : null}
-                {flutterwave ? <div>Method: <span className="font-bold text-ink">{row.paymentType || "Not stored yet"}</span></div> : null}
-                <div>Verified amount: <span className="font-bold text-ink">{row.verifiedAmount ? naira(row.verifiedAmount) : flutterwave ? "Not verified" : naira(row.paystackAmount || row.charge || 0)}</span></div>
+                {payscribe || flutterwave ? <div>Provider transaction: <span className="font-bold text-ink">{row.gatewayTxId || "Not stored yet"}</span></div> : null}
+                {payscribe || flutterwave ? <div>Provider reference: <span className="font-bold text-ink">{row.gatewayRef || row.reference}</span></div> : null}
+                {payscribe || flutterwave ? <div>Method: <span className="font-bold text-ink">{row.paymentType || "Not stored yet"}</span></div> : null}
+                <div>Verified amount: <span className="font-bold text-ink">{row.verifiedAmount ? naira(row.verifiedAmount) : payscribe || flutterwave ? "Not verified" : naira(row.paystackAmount || row.charge || 0)}</span></div>
                 <div>Purchase: <span className="font-bold text-ink">{purchaseLabel(row.purchaseStatus, row.orderId)}</span></div>
                 <div>Reconciliation: <span className="font-bold text-ink">{reconciliation}</span></div>
                 <div>Last verification: <span className="font-bold text-ink">{row.lastVerifyAt ? when(row.lastVerifyAt) : "None yet"}</span></div>
@@ -249,10 +264,10 @@ function DepositsPage() {
               {open ? <p className="mt-1 text-xs text-muted">Automatic recovery keeps checking this reference. A verified payment is credited once.</p> : null}
               {open ? (
                 <div className="mt-3 flex flex-wrap gap-2">
-                  <Button tone="soft" disabled={!!busy} onClick={() => run(row.reference, "check")}>{flutterwave ? "Re-verify with Flutterwave" : "Verify again"}</Button>
-                  {!flutterwave && (verified || row.status === "needs_reconciliation") ? <Button tone="soft" disabled={!!busy} onClick={() => run(row.reference, "manual")}>Keep the manual credit</Button> : null}
-                  {verified && !flutterwave ? <Button tone="soft" disabled={!!busy} onClick={() => run(row.reference, "credit")}>Credit verified payment</Button> : null}
-                  {flutterwave ? <Button tone="soft" disabled={!!busy} onClick={() => run(row.reference, "credit")}>Credit only if Flutterwave verifies it</Button> : null}
+                  <Button tone="soft" disabled={!!busy} onClick={() => run(row.reference, "check")}>Verify again</Button>
+                  {payscribe || flutterwave ? <Button tone="soft" disabled={!!busy} onClick={() => run(row.reference, "credit")}>Credit only if {providerName} verifies it</Button> : null}
+                  {!payscribe && !flutterwave && (verified || row.status === "needs_reconciliation") ? <Button tone="soft" disabled={!!busy} onClick={() => run(row.reference, "manual")}>Keep the manual credit</Button> : null}
+                  {verified && !payscribe && !flutterwave ? <Button tone="soft" disabled={!!busy} onClick={() => run(row.reference, "credit")}>Credit verified payment</Button> : null}
                 </div>
               ) : null}
             </article>

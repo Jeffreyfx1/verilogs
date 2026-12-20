@@ -29,8 +29,8 @@ test("sandbox and live secrets stay on the matching host", () => {
   assert.equal(unknown, "merchant-key");
   assert.equal(readPayscribeEnv({ PAYSCRIBE_ENV: "live", PAYSCRIBE_SECRET_KEY: "merchant-key" }).baseUrl, "https://api.payscribe.ng/api/v1/");
   assert.equal(activeDepositProvider({}), "payscribe");
-  assert.equal(activeDepositProvider({ ACTIVE_DEPOSIT_PROVIDER: "flutterwave" }), "flutterwave");
-  assert.equal(activeDepositProvider({ ACTIVE_DEPOSIT_PROVIDER: "other" }), "payscribe");
+  assert.equal(activeDepositProvider({ ACTIVE_DEPOSIT_PROVIDER: "flutterwave" }), "payscribe");
+  assert.equal(activeDepositProvider({ ACTIVE_DEPOSIT_PROVIDER: "paystack" }), "payscribe");
 });
 
 test("phone and account parsers do not invent values", () => {

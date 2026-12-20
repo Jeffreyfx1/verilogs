@@ -43,9 +43,7 @@ export type PayscribeEnv = {
   baseUrl: string;
 };
 
-export function activeDepositProvider(env: NodeJS.ProcessEnv = process.env): "payscribe" | "flutterwave" | "paystack" {
-  const raw = String(env.ACTIVE_DEPOSIT_PROVIDER || "payscribe").trim().toLowerCase();
-  if (raw === "flutterwave" || raw === "paystack") return raw;
+export function activeDepositProvider(_env: NodeJS.ProcessEnv = process.env): "payscribe" {
   return "payscribe";
 }
 
