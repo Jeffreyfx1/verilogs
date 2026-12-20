@@ -484,7 +484,7 @@ export function recordPayscribeCredit(data: Data, input: { userId: string; amoun
   const reference = String(input.reference || "").trim();
   const user = data.users.find((item) => item.id === input.userId);
   if (!user || !reference) return { data };
-  const note = "Payscribe · " + reference;
+  const note = "Wallet top up " + reference;
   const paidRefs = data.paidRefs.includes(reference) ? data.paidRefs : [...data.paidRefs, reference].slice(-5000);
   const hasTxn = data.txns.some((item) => item.userId === user.id && item.note === note);
   let next: Data = {
@@ -497,8 +497,8 @@ export function recordPayscribeCredit(data: Data, input: { userId: string; amoun
       ...next,
       txns: [{ id: "txn_" + reference.replace(/[^a-zA-Z0-9_]/g, "").slice(0, 48), userId: user.id, kind: "topup", amount: Math.round(input.amount), note, createdAt: new Date().toISOString() }, ...next.txns],
     };
-    next = pushNote(next, user.id, "Wallet funded", `Payscribe added ₦${Math.round(input.amount).toLocaleString("en-NG")} to your wallet.`, "wallet");
-    return { data: next, mail: { to: user.email, subject: "VeriLogs wallet funded", text: `Payscribe confirmed ₦${Math.round(input.amount).toLocaleString("en-NG")}. Reference ${reference}.` } };
+    next = pushNote(next, user.id, "Wallet funded", `₦${Math.round(input.amount).toLocaleString("en-NG")} was added to your wallet.`, "wallet");
+    return { data: next, mail: { to: user.email, subject: "VeriLogs wallet funded", text: `Your wallet received ₦${Math.round(input.amount).toLocaleString("en-NG")}. Reference ${reference}.` } };
   }
   return { data: next };
 }

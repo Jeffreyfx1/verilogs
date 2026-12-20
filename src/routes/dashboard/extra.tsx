@@ -8,7 +8,7 @@ import { toast } from "sonner";
 import { isLive, type Product } from "@/lib/catalog";
 import { naira } from "@/lib/money";
 import { profitsFromSettings, sellQuote } from "@/lib/pricing";
-import { beginPayscribe, browseExtras } from "@/lib/shop-fns";
+import { browseExtras } from "@/lib/shop-fns";
 import { onShelf, type Shelf } from "@/lib/shelves";
 import { EMPTY_CATEGORY, mergeCategories, rowsOf } from "@/lib/shelf-nav";
 import { withTimeout } from "@/lib/with-timeout";
@@ -284,23 +284,14 @@ export function Marketplace({ kind }: { kind: Shelf }) {
     else toast.success("Order placed");
   };
 
-  const topUp = async (row: Product) => {
+  const topUp = (row: Product) => {
     if (paying || buying) return;
     const price = orderTotal(row, qty, comments, Number(smax) || 0, Number(posts) || 0, settings, rateFor(row).currency, rateFor(row).usdRate).price;
     if (price < 100) return toast.error("This product price is not ready yet.");
     if (row.category === "logs" || row.category === "vpn") {
       trackCheckout({ id: row.id, name: row.name, category: row.category, value: price, quantity: qty });
     }
-    setPaying(true);
-    try {
-      const res = await beginPayscribe({ data: { amount: price } });
-      if (res.error || !res.url) toast.error(res.error || "Wallet funding is temporarily unavailable. Please try again later.");
-      else window.location.href = res.url;
-    } catch {
-      toast.error("Wallet funding is temporarily unavailable. Please try again later.");
-    } finally {
-      setPaying(false);
-    }
+    window.location.assign(`/dashboard/wallet?amount=${encodeURIComponent(String(price))}`);
   };
 
   const copy = COPY[kind];
@@ -531,7 +522,7 @@ function Checkout(props: {
           <p className="mt-2 rounded-xl bg-[#eef4ff] px-3 py-2 text-sm font-bold text-[#1e3a8a]">Your balance is {naira(short)} short. Fund your wallet to continue.</p>
           <button type="button" disabled={paying || buying} className="btn-accent mt-3 inline-flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-extrabold text-white disabled:opacity-60" onClick={onTopUp}>
             {paying ? <BtnSpinner /> : null}
-            {paying ? "Opening checkout…" : `Top up ${naira(total.price)}`}
+            {paying ? "Opening wallet…" : `Top up ${naira(total.price)}`}
           </button>
         </>
       ) : (

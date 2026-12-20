@@ -2186,30 +2186,7 @@ async function rememberPayscribeCredit(settled: { status: string; userId: string
 }
 
 export async function startPayscribe(amount: number, productId = "") {
-  const n = Math.round(amount);
-  if (n < 100 || n > 500000) return payscribeTransferError("Amount must be between ₦100 and ₦500,000.");
-  const session = await readSession();
-  if (!session.userId) return payscribeTransferError("Sign in first.");
-  const doc = await loadLight();
-  const user = doc.users.find((item) => item.id === session.userId);
-  if (!user) return payscribeTransferError("Sign in first.");
-  if (!user.email) return payscribeTransferError("Add an email to your account before paying with Payscribe.");
-  const quote = topupQuote(n, doc.settings);
-  if (quote.pay > 2000000) return payscribeTransferError("That top up plus the site charge is too large.");
-  const origin = (process.env.APP_URL || getRequestUrl().origin).replace(/\/$/, "");
-  const params = new URLSearchParams({ gateway: "payscribe" });
-  if (productId) params.set("product", productId);
-  const { createPayscribeCheckout } = await import("@/lib/payscribe.server");
-  return createPayscribeCheckout({
-    userId: user.id,
-    email: user.email,
-    name: user.name || "",
-    phone: user.phone || "",
-    credit: quote.credit,
-    charge: quote.pay,
-    productId,
-    redirectUrl: `${origin}/dashboard/wallet?${params}`,
-  });
+  return startPayscribeTransfer(amount, productId);
 }
 
 export async function startPayscribeTransfer(amount: number, productId = "") {
@@ -2220,7 +2197,7 @@ export async function startPayscribeTransfer(amount: number, productId = "") {
   const doc = await loadLight();
   const user = doc.users.find((item) => item.id === session.userId);
   if (!user) return payscribeTransferError("Sign in first.");
-  if (!user.email) return payscribeTransferError("Add an email to your account before paying with Payscribe.");
+  if (!user.email) return payscribeTransferError("Add an email to your account before funding your wallet.");
   const quote = topupQuote(n, doc.settings);
   if (quote.pay > 2000000) return payscribeTransferError("That top up plus the site charge is too large.");
   const { createPayscribeBankTransfer } = await import("@/lib/payscribe.server");

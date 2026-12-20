@@ -23,9 +23,10 @@ export const PAYSCRIBE_DELAYED = "We could not confirm this payment yet. It stay
 export const PAYSCRIBE_FAILED = "This payment did not succeed. Your wallet was not credited.";
 export const PAYSCRIBE_CANCELLED = "Checkout was cancelled. Your wallet was not charged.";
 export const PAYSCRIBE_EXPIRED = "This payment account has expired. Your wallet was not credited.";
-export const PAYSCRIBE_CREDITED = "Payscribe confirmed the payment and your wallet was credited.";
+export const PAYSCRIBE_CREDITED = "Your wallet was credited.";
 export const PAYSCRIBE_REVIEW = "This payment could not be matched to your wallet deposit. Nothing was added.";
-export const PAYSCRIBE_CHECKOUT_FAILED = "Payscribe could not open checkout. Your wallet was not charged.";
+export const PAYSCRIBE_CHECKOUT_FAILED = "A bank account could not be created. Your wallet was not charged. Please try again.";
+export const PAYSCRIBE_ACCOUNT_FAILED = "A bank account could not be created. Your wallet was not charged. Please try again.";
 
 export type PayscribeMode = "sandbox" | "live";
 export type PayscribeKeyMode = "unset" | "test" | "live" | "unknown";
@@ -122,11 +123,13 @@ export function isPayscribeReference(value: string) {
   return /^ps_[a-f0-9]{16,32}$/.test(value);
 }
 
+/** Nigerian numbers are sent as 080…, which is the phone shape in the official virtual-account example. */
 export function payscribePhone(value: string) {
   const raw = String(value || "").replace(/[^\d+]/g, "");
+  const digits = raw.replace(/\D/g, "");
+  if (/^234\d{10}$/.test(digits)) return `0${digits.slice(3)}`;
+  if (/^0\d{10}$/.test(digits)) return digits;
   if (/^\+\d{8,16}$/.test(raw)) return raw;
-  if (/^234\d{10}$/.test(raw)) return `+${raw}`;
-  if (/^0\d{10}$/.test(raw)) return raw;
   return "";
 }
 
@@ -194,42 +197,98 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
 
-function firstAccount(value: unknown) {
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      const row = asRecord(item);
-      if (row) return row;
-    }
-    return null;
-  }
-  return asRecord(value);
+function accountDigits(value: unknown) {
+  return String(value ?? "").replace(/\D/g, "");
 }
 
-/** Reads only account fields Payscribe returned. Missing fields stay blank. */
+function bankLabel(row: Record<string, unknown> | null) {
+  if (!row) return "";
+  for (const key of ["bank_name", "bankName", "bank"]) {
+    const value = String(row[key] ?? "").trim();
+    if (value) return value.slice(0, 80);
+  }
+  return "";
+}
+
+function expiryText(row: Record<string, unknown> | null) {
+  if (!row) return "";
+  for (const key of ["expiry_date", "expires_at", "expiresAt", "expiry_at"]) {
+    const value = String(row[key] ?? "").trim();
+    if (value && value !== "0") return value.slice(0, 40);
+  }
+  const stamp = Number(row.expiry);
+  if (Number.isFinite(stamp) && stamp > 1_000_000_000) {
+    const ms = stamp > 10_000_000_000 ? stamp : stamp * 1000;
+    const date = new Date(ms);
+    if (!Number.isNaN(date.getTime())) return date.toISOString().slice(0, 19).replace("T", " ");
+  }
+  return "";
+}
+
+function bucketsOf(root: Record<string, unknown>) {
+  const rows: Record<string, unknown>[] = [root];
+  for (const key of ["data", "message", "details", "customer"]) {
+    const row = asRecord(root[key]);
+    if (row) rows.push(row);
+  }
+  const more = [...rows];
+  for (const row of more) {
+    for (const key of ["details", "customer", "order"]) {
+      const child = asRecord(row[key]);
+      if (child && !rows.includes(child)) rows.push(child);
+    }
+  }
+  return rows;
+}
+
+function accountRows(bucket: Record<string, unknown>) {
+  const found: Record<string, unknown>[] = [];
+  for (const key of ["account", "accounts", "virtual_account", "bank_account"]) {
+    const value = bucket[key];
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (typeof item === "string" || typeof item === "number") found.push({ ...bucket, account_number: item });
+        else {
+          const row = asRecord(item);
+          if (row) found.push(row);
+        }
+      }
+    } else if (typeof value === "string" || typeof value === "number") {
+      found.push({ ...bucket, account_number: value });
+    } else {
+      const row = asRecord(value);
+      if (row) found.push(row);
+    }
+  }
+  if (accountDigits(bucket.account_number || bucket.accountNumber).length >= 6) found.push(bucket);
+  return found;
+}
+
+/** Reads only account fields Payscribe returned. A missing number or bank is not invented. */
 export function readPayscribeAccount(body: unknown): { ok: boolean; details: PayscribeAccount | null } {
   const root = asRecord(body);
   if (!root) return { ok: false, details: null };
-  const data = asRecord(root.data) || asRecord(root.message) || root;
-  const details = asRecord(data.details) || data;
-  const account = firstAccount(details.account) || firstAccount(data.account);
-  if (!account) return { ok: false, details: null };
-  const number = String(account.account_number || account.accountNumber || "").replace(/\D/g, "");
-  const bank = String(account.bank_name || account.bankName || "").trim().slice(0, 80);
-  if (number.length < 6 || number.length > 20 || !bank) return { ok: false, details: null };
-  const accountName = String(account.account_name || account.accountName || "").trim().slice(0, 120);
-  const expiresAt = String(details.expiry_date || details.expires_at || account.expiry_date || "").trim().slice(0, 40);
-  const transactionId = String(details.trans_id || data.trans_id || root.trans_id || "").trim().slice(0, 80);
-  return {
-    ok: true,
-    details: {
-      account: number,
-      bank,
-      accountName,
-      expiresAt,
-      note: String(details.description || "").trim().slice(0, 180),
-      transactionId,
-    },
-  };
+  for (const bucket of bucketsOf(root)) {
+    for (const account of accountRows(bucket)) {
+      const number = accountDigits(account.account_number || account.accountNumber || account.number);
+      const bank = bankLabel(account) || bankLabel(bucket);
+      if (number.length < 6 || number.length > 20 || !bank) continue;
+      const accountName = String(account.account_name || account.accountName || bucket.account_name || bucket.accountName || "").trim().slice(0, 120);
+      const transactionId = String(bucket.trans_id || account.trans_id || bucket.transaction_id || root.trans_id || "").trim().slice(0, 80);
+      return {
+        ok: true,
+        details: {
+          account: number,
+          bank,
+          accountName,
+          expiresAt: expiryText(bucket) || expiryText(account) || expiryText(asRecord(root.data)) || expiryText(asRecord(root.message)),
+          note: "",
+          transactionId,
+        },
+      };
+    }
+  }
+  return { ok: false, details: null };
 }
 
 export function readPayscribeCheckout(body: unknown): { token: string; url: string; expiresAt: string } | null {

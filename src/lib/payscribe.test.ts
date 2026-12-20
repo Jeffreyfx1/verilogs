@@ -35,8 +35,8 @@ test("sandbox and live secrets stay on the matching host", () => {
 
 test("phone and account parsers do not invent values", () => {
   assert.equal(payscribePhone("08031234567"), "08031234567");
-  assert.equal(payscribePhone("2348031234567"), "+2348031234567");
-  assert.equal(payscribePhone("+2348031234567"), "+2348031234567");
+  assert.equal(payscribePhone("2348031234567"), "08031234567");
+  assert.equal(payscribePhone("+2348031234567"), "08031234567");
   assert.equal(payscribePhone("12345"), "");
   const missing = readPayscribeAccount({ data: { details: { account: { bank_name: "Mock Bank", account_name: "Should Not Appear" } } } });
   assert.equal(missing.ok, false);
@@ -48,6 +48,18 @@ test("phone and account parsers do not invent values", () => {
   assert.equal(present.details?.bank, "Mock Bank");
   assert.equal(present.details?.accountName, "VERILOGS");
   assert.equal(present.details?.expiresAt, "2026-12-20 01:00:00");
+  assert.equal(present.details?.note, "");
+  const shadowed = readPayscribeAccount({
+    data: { status: "ok" },
+    message: { details: { account: { account_number: "5031240100", bank: "PalmPay", account_name: "VERILOGS" }, trans_id: "txn_2" } },
+  });
+  assert.equal(shadowed.details?.account, "5031240100");
+  assert.equal(shadowed.details?.bank, "PalmPay");
+  const flat = readPayscribeAccount({ status: true, data: { account_number: "5300000217", bank_name: "9PSB" } });
+  assert.equal(flat.details?.account, "5300000217");
+  assert.equal(flat.details?.bank, "9PSB");
+  const textAccount = readPayscribeAccount({ data: { details: { account: "0123456789", bank_name: "Mock Bank" } } });
+  assert.equal(textAccount.details?.account, "0123456789");
   assert.equal(readPayscribeAccount({ data: { number: "0123456789", bank_name: "Mock Bank" } }).ok, false);
 });
 

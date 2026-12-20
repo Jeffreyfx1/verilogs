@@ -3,6 +3,7 @@ import { getSql } from "@/lib/db";
 import { creditBalance } from "@/lib/shop-wallet.server";
 import type { DepositStatus } from "@/lib/paystack-deposit";
 import {
+  PAYSCRIBE_ACCOUNT_FAILED,
   PAYSCRIBE_CANCELLED,
   PAYSCRIBE_CHECKOUT_FAILED,
   PAYSCRIBE_CREDITED,
@@ -327,7 +328,7 @@ export async function settlePayscribeDeposit(reference: string, tx: SafePayscrib
     reference: clean, status: "pending_credit", gatewayStatus: "successful", gatewayTxId: tx.id, paymentType: "",
     verifiedAmount: charge, detail: "Payscribe confirmed the payment. Wallet credit is in progress.",
   });
-  const moved = await creditBalance(row.user_id, credit, ledgerRef, `Payscribe · ${clean}`, "topup").catch(() => null);
+  const moved = await creditBalance(row.user_id, credit, ledgerRef, `Wallet top up ${clean}`, "topup").catch(() => null);
   if (!moved || !moved.ok) {
     await touchDeposit({
       reference: clean, status: moved ? "needs_reconciliation" : "pending_credit", gatewayStatus: "successful", gatewayTxId: tx.id, paymentType: "",
@@ -478,6 +479,25 @@ async function payscribePost(path: string, body: unknown) {
   }
 }
 
+function payscribeFailureLog(path: string, http: number, body: unknown) {
+  const root = body && typeof body === "object" && !Array.isArray(body) ? body as Record<string, unknown> : null;
+  const description = [root?.description, typeof root?.message === "string" ? root.message : ""]
+    .map((value) => typeof value === "string" ? value : "")
+    .find(Boolean) || "";
+  const clean = description.replace(/bearer\s+\S+/gi, "bearer").replace(/ps_sk_[a-z0-9_]+/gi, "secret").replace(/[\r\n\t]/g, " ").slice(0, 160);
+  const keys = root ? Object.keys(root).slice(0, 12).join(",") : "none";
+  const nestedSource = root && typeof root.data === "object" && root.data ? root.data : root && typeof root.message === "object" && root.message ? root.message : null;
+  const nested = nestedSource && typeof nestedSource === "object" ? Object.keys(nestedSource as Record<string, unknown>).slice(0, 12).join(",") : "";
+  const code = Number(root?.status_code) || http;
+  console.error(`payscribe endpoint=POST /${path} status=${http} code=${code} keys=${keys} nested=${nested} description=${clean || "none"}`);
+  return clean;
+}
+
+function customerAccountError(description: string) {
+  if (/phone|mobile/i.test(description)) return "Add a valid Nigerian phone number on your profile, then try again. Your wallet was not charged.";
+  return PAYSCRIBE_ACCOUNT_FAILED;
+}
+
 function allowedReturn(url: string) {
   try {
     const parsed = new URL(url);
@@ -501,8 +521,8 @@ async function prepareDeposit(input: { userId: string; email: string; name: stri
   if (!input.userId || !email || credit < 100 || credit > 500000 || charge < credit || charge > 2000000) {
     return { error: credit < 100 || credit > 500000 ? "Amount must be between ₦100 and ₦500,000." : PAYSCRIBE_CHECKOUT_FAILED, reference: "", credit, charge, email, name, phone };
   }
-  if (!name) return { error: "Add your name on your profile before paying with Payscribe.", reference: "", credit, charge, email, name, phone };
-  if (!phone) return { error: "Add a Nigerian phone number on your profile before paying with Payscribe.", reference: "", credit, charge, email, name, phone };
+  if (!name) return { error: "Add your name on your profile before funding your wallet.", reference: "", credit, charge, email, name, phone };
+  if (!phone) return { error: "Add a Nigerian phone number on your profile before funding your wallet.", reference: "", credit, charge, email, name, phone };
   const reference = "ps_" + crypto.randomUUID().replace(/-/g, "").slice(0, 24);
   const sql = await getSql();
   await sql.query(
@@ -611,9 +631,10 @@ export async function createPayscribeBankTransfer(input: {
   });
   const account = readPayscribeAccount(opened.body);
   if (!opened.ok || !account.ok || !account.details) {
-    console.error(`payscribe endpoint=POST /collections/virtual-accounts/create status=${opened.http} message=no-account`);
-    await failOpen(prepared.reference, "Payscribe did not return a bank account. Your wallet was not charged.");
-    return emptyTransfer("Payscribe did not return a bank account. Your wallet was not charged.", prepared.reference);
+    const description = payscribeFailureLog("collections/virtual-accounts/create", opened.http, opened.body);
+    const customer = customerAccountError(description);
+    await failOpen(prepared.reference, description ? `Account was not returned. HTTP ${opened.http}. ${description}` : `Account was not returned. HTTP ${opened.http}.`);
+    return emptyTransfer(customer, prepared.reference);
   }
   const details = account.details;
   const sql = await getSql();

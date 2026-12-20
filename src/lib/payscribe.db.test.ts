@@ -214,7 +214,8 @@ test("a virtual account response without an account number is not invented", asy
     const missing = await createPayscribeBankTransfer({
       userId: "usr_ps_noacct", email: "ada@example.com", name: "Ada Lovelace", phone: "+2348031234567", credit: 2000, charge: 2000, productId: "",
     });
-    assert.match(missing.error, /did not return a bank account/);
+    assert.match(missing.error, /bank account could not be created/i);
+    assert.match(missing.error, /not charged/i);
     assert.equal(missing.account, "");
     const sql = await getSql();
     const row = await sql.query<{ status: string; transfer_account: string; transfer_account_name: string }>(

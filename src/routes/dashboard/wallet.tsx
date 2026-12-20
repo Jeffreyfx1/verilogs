@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { Button, Field, inputClass } from "@/components/ui";
 import { naira, when } from "@/lib/money";
 import { topupQuote } from "@/lib/catalog";
-import { beginPayscribe, beginPayscribeTransfer, cancelFlutterwaveTransfer, cancelPayscribeTransfer, confirmFlutterwave, confirmPaystack, confirmPayscribe, hostStatus, openFlutterwaveTransfer, openPayscribeTransfer, pullShop, purchasePreview } from "@/lib/shop-fns";
+import { beginPayscribeTransfer, cancelFlutterwaveTransfer, cancelPayscribeTransfer, confirmFlutterwave, confirmPaystack, confirmPayscribe, hostStatus, openFlutterwaveTransfer, openPayscribeTransfer, pullShop, purchasePreview } from "@/lib/shop-fns";
 import { useStore, useUser } from "@/lib/store";
 import { trackCheckout, trackWalletDeposit } from "@/lib/tiktok-client";
 
@@ -31,6 +31,12 @@ type TransferView = {
   phase: "awaiting" | "processing" | "successful" | "failed" | "expired" | "cancelled";
   label: string;
 };
+
+function customerTopupLabel(note: string) {
+  if (/^(Paystack|Flutterwave|Payscribe) ·/i.test(note) || /wallet top up/i.test(note)) return "Wallet top up";
+  if (/admin|reconcil|webhook|secret|ledger/i.test(note)) return "Wallet top up";
+  return note;
+}
 
 function Countdown({ expiresMs }: { expiresMs: number | null }) {
   const [now, setNow] = useState(Date.now());
@@ -218,34 +224,19 @@ function WalletPage() {
   const shown = transfer && transfer.phase === "awaiting" && transfer.expiresMs !== null && transfer.expiresMs <= now
     ? { ...transfer, phase: "expired" as const, label: "Payment expired" }
     : transfer;
-  const pay = async () => {
-    setBusy(true);
-    try {
-      const res = await beginPayscribe({ data: { amount: value, productId } });
-      if (res.error || !res.url) toast.error(res.error || FUNDING_UNAVAILABLE);
-      else {
-        if (res.reference?.startsWith("ps_")) window.sessionStorage.setItem(PAYSCRIBE_CHECKOUT_KEY, res.reference);
-        trackCheckout({ id: productId || "wallet", name: item || "Wallet top up", category: "wallet", value: quote.credit, quantity: 1 });
-        window.location.href = res.url;
-      }
-    } catch {
-      toast.error(FUNDING_UNAVAILABLE);
-    } finally {
-      setBusy(false);
-    }
-  };
-  const generateAccount = async () => {
+  const continueToPayment = async () => {
     setBusy(true);
     try {
       const res = await beginPayscribeTransfer({ data: { amount: value, productId } });
       if (res.error || !res.account) {
-        toast.error(res.error || "A bank account was not returned.");
+        toast.error(res.error || FUNDING_UNAVAILABLE);
         return;
       }
       window.sessionStorage.setItem(PAYSCRIBE_KEY, res.reference);
       setTransfer(res);
+      trackCheckout({ id: productId || "wallet", name: item || "Wallet top up", category: "wallet", value: quote.credit, quantity: 1 });
     } catch {
-      toast.error("Could not generate a bank account.");
+      toast.error(FUNDING_UNAVAILABLE);
     } finally {
       setBusy(false);
     }
@@ -301,13 +292,13 @@ function WalletPage() {
       setChecking(false);
     }
   };
-  const copyAccount = async () => {
-    if (!transfer?.account) return;
+  const copyText = async (value: string, ok: string) => {
+    if (!value) return;
     try {
-      await navigator.clipboard.writeText(transfer.account);
-      toast.success("Account number copied");
+      await navigator.clipboard.writeText(value);
+      toast.success(ok);
     } catch {
-      toast.error("Could not copy the account number.");
+      toast.error("Could not copy that.");
     }
   };
   const payFromWallet = async () => {
@@ -355,28 +346,28 @@ function WalletPage() {
     <div className="grid gap-4 lg:grid-cols-2">
       <section className="rounded-card border border-line bg-card p-5 shadow-card">
         <h1 className="text-2xl font-extrabold">{item ? "Pay for this number" : "Fund wallet"}</h1>
-        <p className="mt-1 text-sm text-muted">Balance {naira(user.balance)}. Pay with Payscribe, or transfer the exact amount into a temporary account. Your wallet is credited only after Payscribe confirms the payment.</p>
+        <p className="mt-1 text-sm text-muted">Balance {naira(user.balance)}. Choose an amount, then transfer that exact amount to the temporary account shown here. Your wallet is credited only after the payment is confirmed.</p>
         {notice ? <p className="mt-3 rounded-xl border border-line bg-paper px-3 py-2 text-sm">{notice}</p> : null}
         {shown && shown.account ? (
           <div className="mt-4 rounded-xl border border-line bg-paper p-4">
-            <p className="text-xs font-semibold uppercase tracking-wide text-muted">Bank transfer</p>
+            <p className="text-xs font-semibold uppercase tracking-wide text-muted">VeriLogs transfer</p>
             <p className="mt-2 text-sm font-semibold">{shown.label}</p>
             <p className="mt-3 text-sm text-muted">Amount to transfer</p>
-            <p className="text-2xl font-extrabold">{naira(shown.transferAmount || shown.charge)}</p>
+            <p className="text-3xl font-extrabold tracking-tight">{naira(shown.transferAmount || shown.charge)}</p>
+            <p className="mt-1 text-xs text-muted">Wallet receives {naira(shown.credit || quote.credit)}.</p>
             <p className="mt-3 text-sm text-muted">Bank</p>
-            <p className="font-semibold">{shown.bank}</p>
+            <p className="text-base font-semibold">{shown.bank}</p>
             <p className="mt-3 text-sm text-muted">Account number</p>
-            <p className="font-mono text-xl font-extrabold tracking-wide">{shown.account}</p>
+            <p className="break-all font-mono text-2xl font-extrabold tracking-wide">{shown.account}</p>
             {shown.accountName ? <p className="mt-2 text-sm">Account name: <span className="font-semibold">{shown.accountName}</span></p> : null}
-            <p className="mt-3 text-sm text-muted">Reference</p>
+            <p className="mt-3 text-sm text-muted">Payment reference</p>
             <p className="break-all font-mono text-sm">{shown.reference}</p>
-            {shown.expiresAt ? <p className="mt-3 text-sm text-muted">Expires {shown.expiresAt}</p> : null}
-            <div className="mt-1"><Countdown expiresMs={shown.expiresMs} /></div>
-            {shown.note ? <p className="mt-2 text-sm text-muted">{shown.note}</p> : null}
-            <div className="mt-4 grid gap-2 sm:grid-cols-3">
-              <Button type="button" tone="soft" onClick={() => void copyAccount()}>Copy account number</Button>
-              <Button type="button" busy={checking} onClick={() => void checkTransfer()}>{checking ? "Checking…" : "I've made payment"}</Button>
-              <Button type="button" tone="soft" disabled={checking} onClick={() => void cancelTransfer()}>Cancel payment</Button>
+            <div className="mt-3"><Countdown expiresMs={shown.expiresMs} /></div>
+            <div className="mt-4 grid gap-2">
+              <Button type="button" tone="soft" className="min-h-11 w-full" onClick={() => void copyText(shown.account, "Account number copied")}>Copy account number</Button>
+              <Button type="button" tone="soft" className="min-h-11 w-full" onClick={() => void copyText(shown.reference, "Reference copied")}>Copy payment reference</Button>
+              <Button type="button" className="min-h-11 w-full" busy={checking} onClick={() => void checkTransfer()}>{checking ? "Checking…" : "I've made payment"}</Button>
+              <Button type="button" tone="soft" className="min-h-11 w-full" disabled={checking} onClick={() => void cancelTransfer()}>Cancel payment</Button>
             </div>
           </div>
         ) : (
@@ -393,14 +384,11 @@ function WalletPage() {
                 <input className={inputClass} inputMode="numeric" value={custom} onChange={(e) => setCustom(e.target.value.replace(/[^\d]/g, ""))} placeholder="Other amount" />
               </Field>
             </div>
-            {quote.fee > 0 ? <p className="mt-2 text-sm text-muted">Wallet receives {naira(quote.credit)}. Site charge {naira(quote.fee)}.</p> : null}
-            <Button className="mt-4 w-full" busy={busy} disabled={gatewayReady !== true} onClick={() => void pay()}>
-              {busy ? "Opening checkout…" : "Pay with Payscribe"}
+            {quote.fee > 0 ? <p className="mt-2 text-sm text-muted">Wallet receives {naira(quote.credit)}. You transfer {naira(quote.pay)}.</p> : null}
+            <Button className="mt-4 min-h-11 w-full" busy={busy} disabled={gatewayReady !== true} onClick={() => void continueToPayment()}>
+              {busy ? "Preparing account…" : "Continue to payment"}
             </Button>
-            <Button className="mt-2 w-full" tone="soft" busy={busy} disabled={gatewayReady !== true} onClick={() => void generateAccount()}>
-              {busy ? "Generating account…" : "Generate bank account"}
-            </Button>
-            <p className="mt-2 text-sm text-muted">Bank transfer stays on this page. Other methods open Payscribe checkout. Card numbers are not entered on VeriLogs.</p>
+            <p className="mt-2 text-sm text-muted">The account stays on this page. Transfer the exact amount before the timer ends. Card numbers are not entered on VeriLogs.</p>
             {gatewayReady === false ? <p className="mt-3 text-sm text-muted">{FUNDING_UNAVAILABLE}</p> : null}
           </>
         )}
@@ -410,7 +398,7 @@ function WalletPage() {
         <div className="scroll-pane mt-3 divide-y divide-line">
           {txns.map((t) => (
             <div key={t.id} className="flex justify-between py-2 text-sm">
-              <span>{when(t.createdAt)}<br /><span className="text-xs text-muted">{t.note}</span></span>
+              <span>{when(t.createdAt)}<br /><span className="text-xs text-muted">{customerTopupLabel(t.note)}</span></span>
               <span className="font-semibold text-ok">{naira(t.amount)}</span>
             </div>
           ))}
