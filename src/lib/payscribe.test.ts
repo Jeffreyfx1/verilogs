@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import test from "node:test";
 import {
   activeDepositProvider,
@@ -10,6 +10,8 @@ import {
   readPayscribeCheckout,
   readPayscribeEnv,
   readPayscribeVerification,
+  payscribeAuthState,
+  payscribeRequestSignature,
   verifyPayscribeWebhook,
 } from "@/lib/payscribe";
 
@@ -111,4 +113,27 @@ test("webhook signatures and requery states fail closed", () => {
   assert.equal(readPayscribeVerification(404, {}).state, "not_found");
   assert.equal(readPayscribeVerification(401, {}).state, "unavailable");
   assert.equal(readPayscribeVerification(500, {}).state, "unavailable");
+});
+
+test("outbound signing uses the published five-line string and does not replace the API secret", () => {
+  const body = JSON.stringify({ account_type: "dynamic" });
+  const bodyHash = createHash("sha256").update(body).digest("hex");
+  const expected = createHmac("sha256", "pss_test_demo").update(["1712745600", "abc123noncehex0000", "POST", "/api/v1/collections/virtual-accounts/create", bodyHash].join("\n")).digest("hex");
+  assert.equal(payscribeRequestSignature({
+    secret: "pss_test_demo",
+    method: "post",
+    path: "/api/v1/collections/virtual-accounts/create",
+    body,
+    timestamp: "1712745600",
+    nonce: "abc123noncehex0000",
+  }), expected);
+  assert.equal(payscribeOutboundSecret({ PAYSCRIBE_ENV: "sandbox", PAYSCRIBE_SECRET_KEY: "ps_sk_test_ok", PAYSCRIBE_SIGNING_SECRET: "pss_test_demo" }), "ps_sk_test_ok");
+  assert.equal(payscribeAuthState(200, { status: false, description: "Your server IP address (1.2.3.4) is not whitelisted", status_code: 403 }), "rejected");
+  assert.equal(payscribeAuthState(200, { status: false, description: "Request signing is turned on for this API key, so X-Payscribe-Timestamp, X-Payscribe-Nonce and X-Payscribe-Signature are required.", status_code: 401 }), "rejected");
+  assert.equal(payscribeAuthState(404, { status: false, description: "Transaction not found", status_code: 404 }), "ok");
+  const raw = JSON.stringify({ event_type: "accounts.payment.status", ref: "ps_bbbbbbbbbbbbbbbbbbbbbbbb" });
+  const eventId = "3f8a2e1b-1111-2222-3333-444455556666";
+  const fresh = String(Math.floor(Date.now() / 1000));
+  const v1 = `v1=${createHmac("sha256", "ps_sk_test_hook").update(`${fresh}.${eventId}.${raw}`).digest("hex")}`;
+  assert.equal(verifyPayscribeWebhook(raw, v1, ["ps_sk_test_hook"], fresh, eventId), true);
 });

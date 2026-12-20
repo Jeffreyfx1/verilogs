@@ -2286,9 +2286,9 @@ export async function creditPayscribe(reference: string, transactionId = "", exp
   };
 }
 
-export async function creditPayscribeWebhook(raw: string, signature: string | null, timestamp = "") {
+export async function creditPayscribeWebhook(raw: string, signature: string | null, timestamp = "", eventId = "") {
   const { acceptPayscribeWebhook } = await import("@/lib/payscribe.server");
-  const settled = await acceptPayscribeWebhook(raw, signature, timestamp);
+  const settled = await acceptPayscribeWebhook(raw, signature, timestamp, eventId);
   if (settled.phase === "credited" && settled.userId) {
     try {
       await rememberPayscribeCredit(settled);
@@ -2433,6 +2433,7 @@ export async function adminIntegrationStatus() {
     payscribeAuth: payscribeAuth.state,
     payscribeAuthHttp: payscribeAuth.http,
     payscribeAuthAt: payscribeAuth.checkedAt,
+    payscribeAuthDetail: payscribeAuth.detail,
     payscribeWebhook: payscribeSignals.webhook,
     payscribeWebhookAt: payscribeSignals.webhookAt,
     payscribeWebhookError: payscribeSignals.webhookError,

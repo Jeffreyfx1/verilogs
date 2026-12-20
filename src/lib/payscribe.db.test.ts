@@ -3,6 +3,7 @@ import { createHmac } from "node:crypto";
 import test from "node:test";
 import { getSql } from "@/lib/db";
 import type { SafePayscribeTx } from "@/lib/payscribe";
+import { payscribeRequestSignature, payscribeSignPath } from "@/lib/payscribe";
 import {
   acceptPayscribeWebhook,
   cancelPayscribeTransfer,
@@ -225,6 +226,96 @@ test("a virtual account response without an account number is not invented", asy
     assert.equal(row[0]?.status, "failed");
     assert.equal(row[0]?.transfer_account, "");
     assert.equal(row[0]?.transfer_account_name, "");
+  } finally {
+    setPayscribeFetcher(null);
+  }
+});
+
+test("a signing secret signs the create request, and a dashboard that has signing off is retried unsigned", async () => {
+  useSandbox();
+  process.env.PAYSCRIBE_SIGNING_SECRET = "pss_test_demo";
+  await seed("usr_ps_sign");
+  let calls = 0;
+  setPayscribeFetcher(async (url, init) => {
+    calls += 1;
+    const headers = init.headers as Record<string, string>;
+    const payload = String(init.body || "");
+    if (calls === 1) {
+      const timestamp = headers["X-Payscribe-Timestamp"];
+      const nonce = headers["X-Payscribe-Nonce"];
+      assert.match(timestamp, /^\d{10}$/);
+      assert.match(nonce, /^[a-f0-9]{32}$/);
+      assert.equal(headers["X-Payscribe-Signature"], payscribeRequestSignature({
+        secret: "pss_test_demo",
+        method: "POST",
+        path: payscribeSignPath(url),
+        body: payload,
+        timestamp,
+        nonce,
+      }));
+      assert.equal(payscribeSignPath(url), "/api/v1/collections/virtual-accounts/create");
+      return new Response(JSON.stringify({
+        status: false,
+        description: "This request is signed, but request signing is not turned on",
+        status_code: 401,
+      }), { status: 200 });
+    }
+    assert.equal(headers["X-Payscribe-Signature"], undefined);
+    return new Response(JSON.stringify({
+      status: true,
+      description: "Dynamic virtual account created successfully.",
+      message: {
+        details: {
+          account: [{ account_number: "5031230079", account_name: "VERILOGS", bank_name: "9PSP", bank_code: "120001" }],
+          expiry_date: "2026-12-20T19:40:03.8953011+01:00",
+        },
+      },
+      status_code: 200,
+    }), { status: 200 });
+  });
+  try {
+    const opened = await createPayscribeBankTransfer({
+      userId: "usr_ps_sign", email: "ada@example.com", name: "Ada Lovelace", phone: "08031234567", credit: 2500, charge: 2500, productId: "",
+    });
+    assert.equal(opened.error, "");
+    assert.equal(opened.account, "5031230079");
+    assert.equal(opened.bank, "9PSP");
+    assert.equal(opened.accountName, "VERILOGS");
+    assert.equal(calls, 2);
+    assert.equal(await balance("usr_ps_sign"), 0);
+  } finally {
+    setPayscribeFetcher(null);
+    process.env.PAYSCRIBE_SIGNING_SECRET = "";
+  }
+});
+
+test("an IP allowlist refusal is stored for an admin and is not shown as a bank account", async () => {
+  useSandbox();
+  await seed("usr_ps_ip");
+  setPayscribeFetcher(async () => new Response(JSON.stringify({
+    status: false,
+    description: "Your server IP address (1.2.3.4) is not whitelisted",
+    status_code: 403,
+  }), { status: 403 }));
+  try {
+    const missing = await createPayscribeBankTransfer({
+      userId: "usr_ps_ip", email: "ada@example.com", name: "Ada Lovelace", phone: "08031234567", credit: 2000, charge: 2000, productId: "",
+    });
+    assert.match(missing.error, /bank account could not be created/i);
+    assert.equal(missing.error.includes("1.2.3.4"), false);
+    assert.equal(missing.error.includes("whitelisted"), false);
+    assert.equal(missing.account, "");
+    const sql = await getSql();
+    const row = await sql.query<{ status: string; detail: string; transfer_account: string }>(
+      "select status, detail, transfer_account from shop_deposits where reference = $1",
+      [missing.reference],
+    );
+    assert.equal(row[0]?.status, "failed");
+    assert.equal(row[0]?.transfer_account, "");
+    assert.match(row[0]?.detail || "", /HTTP 403/);
+    assert.match(row[0]?.detail || "", /not whitelisted/);
+    assert.match(row[0]?.detail || "", /Checked /);
+    assert.equal(await balance("usr_ps_ip"), 0);
   } finally {
     setPayscribeFetcher(null);
   }

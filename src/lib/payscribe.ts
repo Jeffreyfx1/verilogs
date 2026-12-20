@@ -3,15 +3,19 @@
  * Sandbox: https://sandbox.payscribe.ng/api/v1/
  * Production: https://api.payscribe.ng/api/v1/
  * Auth: Authorization: Bearer <secret>
+ * Outbound signing, when PAYSCRIBE_SIGNING_SECRET is set, follows the current docs at docs.payscribe.co:
+ *   X-Payscribe-Timestamp, X-Payscribe-Nonce, X-Payscribe-Signature
+ *   HMAC-SHA256(signing secret, timestamp + "\n" + nonce + "\n" + METHOD + "\n" + path + "\n" + sha256(raw body))
+ *   path includes /api/v1 and the query string. No headers are sent when the signing secret is empty.
  * Hosted checkout: POST button/init, then POST button/transfer/init to lock the amount
  * Dynamic NGN account: POST collections/virtual-accounts/create
  * Requery: GET requery?trans_id=  (transaction id or the merchant reference)
  * HTTP 200 is success. HTTP 201 is pending and must be requeried.
- * Webhook: X-Payscribe-Signature is HMAC-SHA256 of the raw body, hex.
- * The published SDK does not send X-Payscribe-Timestamp, X-Payscribe-Nonce, or X-Payscribe-Signature on outbound API calls.
+ * Webhook: X-Payscribe-Signature may be hex or v1=<hex>.
+ * Older deliveries sign the raw body. Current docs sign timestamp + "." + event id + "." + raw body.
  */
 
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 
 export const PAYSCRIBE_SANDBOX_ORIGIN = "https://sandbox.payscribe.ng/api/v1/";
 export const PAYSCRIBE_LIVE_ORIGIN = "https://api.payscribe.ng/api/v1/";
@@ -113,8 +117,50 @@ export function customerCanFundPayscribe(env: PayscribeEnv, auth: PayscribeAuthS
   return env.checkoutReady && auth === "ok";
 }
 
-export function payscribeAuthState(http: number): PayscribeAuthState {
-  if (http === 401 || http === 403) return "rejected";
+export function payscribeSigningSecret(env: NodeJS.ProcessEnv = process.env) {
+  return normalizePayscribeSecret(String(env.PAYSCRIBE_SIGNING_SECRET || ""));
+}
+
+/** Path Payscribe tells us to sign: pathname plus query, including /api/v1. Not the full URL. */
+export function payscribeSignPath(url: string) {
+  const parsed = new URL(url);
+  return `${parsed.pathname}${parsed.search}`;
+}
+
+/** Official docs.payscribe.co canonical string. The signature is lowercase hex, with no v1= prefix. */
+export function payscribeRequestSignature(input: { secret: string; method: string; path: string; body: string; timestamp: string; nonce: string }) {
+  const bodyHash = createHash("sha256").update(input.body).digest("hex");
+  const signed = [input.timestamp, input.nonce, input.method.toUpperCase(), input.path, bodyHash].join("\n");
+  return createHmac("sha256", input.secret).update(signed).digest("hex");
+}
+
+export function sanitizePayscribeText(value: unknown) {
+  return String(value || "")
+    .replace(/bearer\s+\S+/gi, "bearer")
+    .replace(/\b(?:ps_sk|sk_live|sk_test|pss)_[a-z0-9_-]+/gi, "secret")
+    .replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, "[email]")
+    .replace(/\b\d{11,}\b/g, "[number]")
+    .replace(/[\r\n\t]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 220);
+}
+
+export function payscribeProviderNote(body: unknown) {
+  const root = asRecord(body);
+  if (!root) return "";
+  const description = typeof root.description === "string" ? root.description : "";
+  const message = typeof root.message === "string" ? root.message : "";
+  return sanitizePayscribeText(description || message);
+}
+
+/** A missing transaction on the auth probe is accepted. A 401, 403, IP block, or signing refusal is not. */
+export function payscribeAuthState(http: number, body?: unknown): PayscribeAuthState {
+  const root = asRecord(body);
+  const code = Number(root?.status_code);
+  const note = payscribeProviderNote(body);
+  if (http === 401 || http === 403 || code === 401 || code === 403) return "rejected";
+  if (/not whitelisted|request signing is turned on|invalid x-payscribe-signature|x-payscribe-timestamp must be/i.test(note)) return "rejected";
   if (http === 200 || http === 201 || http === 400 || http === 404) return "ok";
   return "unreachable";
 }
@@ -421,7 +467,7 @@ function readSafe(body: unknown, status: string): SafePayscribeTx | null {
 }
 
 export function payscribeSignatureOk(raw: string, signature: string, secret: string) {
-  const presented = String(signature || "").trim().toLowerCase().replace(/^sha256=/, "");
+  const presented = String(signature || "").trim().toLowerCase().replace(/^(?:sha256|v1)=/, "");
   const expected = createHmac("sha256", secret).update(raw).digest("hex");
   const left = Buffer.from(presented);
   const right = Buffer.from(expected);
@@ -429,15 +475,17 @@ export function payscribeSignatureOk(raw: string, signature: string, secret: str
   return timingSafeEqual(left, right);
 }
 
-/** Official JS SDK signs the raw body. The PHP SDK also accepts timestamp + "." + body when a timestamp is supplied. */
-export function verifyPayscribeWebhook(raw: string, signature: string, secrets: string[], timestampHeader = "") {
+/** Older deliveries sign the raw body, or timestamp + "." + body. Current docs sign timestamp + "." + event id + "." + body, with a v1= prefix. */
+export function verifyPayscribeWebhook(raw: string, signature: string, secrets: string[], timestampHeader = "", eventId = "") {
   const stamp = String(timestampHeader || "").trim();
   const stampSeconds = /^\d{10}$/.test(stamp) ? Number(stamp) : 0;
   if (stamp && (!stampSeconds || Math.abs(Date.now() / 1000 - stampSeconds) > 300)) return false;
+  const event = String(eventId || "").trim();
   for (const secret of secrets) {
     if (!secret) continue;
     if (payscribeSignatureOk(raw, signature, secret)) return true;
     if (stamp && payscribeSignatureOk(`${stamp}.${raw}`, signature, secret)) return true;
+    if (stamp && event && payscribeSignatureOk(`${stamp}.${event}.${raw}`, signature, secret)) return true;
   }
   return false;
 }

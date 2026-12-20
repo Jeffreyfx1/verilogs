@@ -8,7 +8,8 @@ export const Route = createFileRoute("/api/payscribe/webhook")({
         const raw = await request.text();
         const signature = request.headers.get("x-payscribe-signature");
         const timestamp = request.headers.get("x-payscribe-timestamp") || "";
-        const status = await creditPayscribeWebhook(raw, signature, timestamp);
+        const eventId = request.headers.get("x-payscribe-event-id") || "";
+        const status = await creditPayscribeWebhook(raw, signature, timestamp, eventId);
         return new Response(status === 200 ? "ok" : "rejected", { status });
       },
     },

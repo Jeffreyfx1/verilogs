@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { getSql } from "@/lib/db";
 import { creditBalance } from "@/lib/shop-wallet.server";
 import type { DepositStatus } from "@/lib/paystack-deposit";
@@ -19,6 +19,10 @@ import {
   payscribeFullName,
   payscribeOutboundSecret,
   payscribePhone,
+  payscribeProviderNote,
+  payscribeRequestSignature,
+  payscribeSignPath,
+  payscribeSigningSecret,
   payscribeWebhookSecrets,
   parsePayscribeExpiry,
   readPayscribeAccount,
@@ -39,7 +43,7 @@ export function setPayscribeFetcher(next: Fetcher | null) {
   fetcher = next || ((url, init) => fetch(url, init));
 }
 
-type AuthProbe = { state: PayscribeAuthState; http: number; checkedAt: string };
+type AuthProbe = { state: PayscribeAuthState; http: number; checkedAt: string; detail: string };
 let authCache: { stamp: string; at: number; result: AuthProbe } | null = null;
 
 export function clearPayscribeAuthCache() {
@@ -58,28 +62,20 @@ export async function probePayscribeAuth(): Promise<AuthProbe> {
   const cfg = readPayscribeEnv();
   const secret = payscribeOutboundSecret();
   if (!secret) {
-    const result: AuthProbe = { state: "skipped", http: 0, checkedAt };
+    const result: AuthProbe = { state: "skipped", http: 0, checkedAt, detail: cfg.reason || "The Payscribe secret was not sent." };
     if (cfg.secretKeySet && cfg.secretKeyMode !== "unknown") {
       console.error(`payscribe endpoint=GET /requery status=0 name=auth message=skipped mode=${cfg.mode || "unset"} secret=${cfg.secretKeyMode}`);
     }
     return result;
   }
-  const stamp = createHash("sha256").update(`${cfg.baseUrl}:${secret}`).digest("hex").slice(0, 16);
+  const stamp = createHash("sha256").update(`${cfg.baseUrl}:${secret}:${payscribeSigningSecret()}`).digest("hex").slice(0, 16);
   if (authCache && authCache.stamp === stamp && Date.now() - authCache.at < 120000) return authCache.result;
-  const url = endpoint("requery?trans_id=verilogs-auth-probe");
-  let result: AuthProbe;
-  try {
-    const res = await fetcher(url, {
-      method: "GET",
-      headers: { Authorization: `Bearer ${secret}`, Accept: "application/json" },
-      signal: AbortSignal.timeout(8000),
-    });
-    result = { state: payscribeAuthState(res.status), http: res.status, checkedAt };
-  } catch {
-    result = { state: "unreachable", http: 0, checkedAt };
-  }
+  const got = await payscribeGet("requery?trans_id=verilogs-auth-probe");
+  const note = payscribeProviderNote(got.body);
+  const state = got.http ? payscribeAuthState(got.http, got.body) : "unreachable" as const;
+  const result: AuthProbe = { state, http: got.http, checkedAt, detail: state === "ok" ? "" : note };
   authCache = { stamp, at: Date.now(), result };
-  if (result.state !== "ok") console.error(`payscribe endpoint=GET /requery status=${result.http} name=auth message=${result.state} mode=${cfg.mode || "unset"} secret=${cfg.secretKeyMode}`);
+  if (result.state !== "ok") console.error(`payscribe endpoint=GET /requery status=${result.http} name=auth message=${result.state} mode=${cfg.mode || "unset"} secret=${cfg.secretKeyMode} detail=${note || "none"} signed=${payscribeSigningSecret() ? "yes" : "no"}`);
   return result;
 }
 
@@ -355,21 +351,62 @@ export async function settlePayscribeDeposit(reference: string, tx: SafePayscrib
   };
 }
 
-async function payscribeGet(path: string) {
+async function payscribeSend(method: "GET" | "POST", url: string, payload: string, signed: boolean) {
+  const secret = payscribeOutboundSecret();
+  const headers: Record<string, string> = { Authorization: `Bearer ${secret}`, Accept: "application/json" };
+  if (method === "POST") headers["Content-Type"] = "application/json";
+  if (signed) {
+    const signing = payscribeSigningSecret();
+    const timestamp = Math.floor(Date.now() / 1000).toString();
+    const nonce = randomBytes(16).toString("hex");
+    headers["X-Payscribe-Timestamp"] = timestamp;
+    headers["X-Payscribe-Nonce"] = nonce;
+    headers["X-Payscribe-Signature"] = payscribeRequestSignature({
+      secret: signing,
+      method,
+      path: payscribeSignPath(url),
+      body: payload,
+      timestamp,
+      nonce,
+    });
+  }
+  const res = await fetcher(url, {
+    method,
+    headers,
+    body: method === "POST" ? payload : undefined,
+    signal: AbortSignal.timeout(method === "GET" ? 15000 : 20000),
+  });
+  const parsed = await res.json().catch(() => null);
+  return { network: true as const, ok: res.ok, http: res.status, body: parsed };
+}
+
+/** Signs when a signing secret is set. If the dashboard has signing turned off, retries that one request unsigned. */
+async function payscribeCall(method: "GET" | "POST", path: string, body?: unknown) {
   const secret = payscribeOutboundSecret();
   const url = endpoint(path);
-  if (!secret || !url) return { ok: false as const, http: 0, body: null };
+  if (!secret || !url) return { network: false as const, ok: false as const, http: 0, body: null };
+  const payload = body === undefined ? "" : JSON.stringify(body);
+  const canSign = payscribeSigningSecret().length > 0;
   try {
-    const res = await fetcher(url, {
-      method: "GET",
-      headers: { Authorization: `Bearer ${secret}`, Accept: "application/json" },
-      signal: AbortSignal.timeout(15000),
-    });
-    const body = await res.json().catch(() => null);
-    return { ok: true as const, http: res.status, body };
+    let result = await payscribeSend(method, url, payload, canSign);
+    if (canSign && /request signing is not turned on/i.test(payscribeProviderNote(result.body))) {
+      result = await payscribeSend(method, url, payload, false);
+    }
+    return result;
   } catch {
-    return { ok: false as const, http: 0, body: null };
+    return { network: false as const, ok: false as const, http: 0, body: null };
   }
+}
+
+async function payscribeGet(path: string) {
+  const result = await payscribeCall("GET", path);
+  if (!result.network) return { ok: false as const, http: 0, body: null };
+  return { ok: true as const, http: result.http, body: result.body };
+}
+
+async function payscribePost(path: string, body: unknown) {
+  const result = await payscribeCall("POST", path, body);
+  return { ok: result.ok, http: result.http, body: result.body };
 }
 
 export async function verifyAndSettlePayscribe(reference: string) {
@@ -388,9 +425,9 @@ export async function verifyAndSettlePayscribe(reference: string) {
   return settlePayscribeDeposit(clean, parsed.tx, "");
 }
 
-export async function acceptPayscribeWebhook(raw: string, signature: string | null, timestamp = ""): Promise<PayscribeSettle & { event: string }> {
+export async function acceptPayscribeWebhook(raw: string, signature: string | null, timestamp = "", eventId = ""): Promise<PayscribeSettle & { event: string }> {
   const secrets = payscribeWebhookSecrets();
-  if (!signature || !secrets.length || !verifyPayscribeWebhook(raw, signature, secrets, timestamp)) {
+  if (!signature || !secrets.length || !verifyPayscribeWebhook(raw, signature, secrets, timestamp, eventId)) {
     console.error(`payscribe endpoint=POST /api/payscribe/webhook status=401 name=signature message=${signature ? "mismatch" : "missing"}`);
     try {
       const { recordWebhook } = await import("@/lib/fulfilment.server");
@@ -460,37 +497,15 @@ const emptyTransfer = (error: string, reference = "") => ({
 
 export type PayscribeTransferView = ReturnType<typeof emptyTransfer>;
 
-async function payscribePost(path: string, body: unknown) {
-  const secret = payscribeOutboundSecret();
-  const url = endpoint(path);
-  if (!secret || !url) return { ok: false as const, http: 0, body: null };
-  const payload = JSON.stringify(body);
-  try {
-    const res = await fetcher(url, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${secret}`, "Content-Type": "application/json", Accept: "application/json" },
-      body: payload,
-      signal: AbortSignal.timeout(20000),
-    });
-    const parsed = await res.json().catch(() => null);
-    return { ok: res.ok, http: res.status, body: parsed };
-  } catch {
-    return { ok: false as const, http: 0, body: null };
-  }
-}
-
 function payscribeFailureLog(path: string, http: number, body: unknown) {
   const root = body && typeof body === "object" && !Array.isArray(body) ? body as Record<string, unknown> : null;
-  const description = [root?.description, typeof root?.message === "string" ? root.message : ""]
-    .map((value) => typeof value === "string" ? value : "")
-    .find(Boolean) || "";
-  const clean = description.replace(/bearer\s+\S+/gi, "bearer").replace(/ps_sk_[a-z0-9_]+/gi, "secret").replace(/[\r\n\t]/g, " ").slice(0, 160);
+  const clean = payscribeProviderNote(body);
   const keys = root ? Object.keys(root).slice(0, 12).join(",") : "none";
   const nestedSource = root && typeof root.data === "object" && root.data ? root.data : root && typeof root.message === "object" && root.message ? root.message : null;
   const nested = nestedSource && typeof nestedSource === "object" ? Object.keys(nestedSource as Record<string, unknown>).slice(0, 12).join(",") : "";
   const code = Number(root?.status_code) || http;
-  console.error(`payscribe endpoint=POST /${path} status=${http} code=${code} keys=${keys} nested=${nested} description=${clean || "none"}`);
-  return clean;
+  console.error(`payscribe endpoint=POST /${path} status=${http} code=${code} keys=${keys} nested=${nested} description=${clean || "none"} signed=${payscribeSigningSecret() ? "yes" : "no"}`);
+  return { clean, keys, nested, code };
 }
 
 function customerAccountError(description: string) {
@@ -631,9 +646,18 @@ export async function createPayscribeBankTransfer(input: {
   });
   const account = readPayscribeAccount(opened.body);
   if (!opened.ok || !account.ok || !account.details) {
-    const description = payscribeFailureLog("collections/virtual-accounts/create", opened.http, opened.body);
-    const customer = customerAccountError(description);
-    await failOpen(prepared.reference, description ? `Account was not returned. HTTP ${opened.http}. ${description}` : `Account was not returned. HTTP ${opened.http}.`);
+    const failure = payscribeFailureLog("collections/virtual-accounts/create", opened.http, opened.body);
+    const customer = customerAccountError(failure.clean);
+    const checked = new Date().toISOString();
+    const admin = [
+      "Account was not returned.",
+      `HTTP ${opened.http}.`,
+      failure.code && failure.code !== opened.http ? `Provider code ${failure.code}.` : "",
+      failure.clean || "No provider description.",
+      failure.clean ? "" : `Keys ${failure.keys}. Nested ${failure.nested || "none"}.`,
+      `Checked ${checked}.`,
+    ].filter(Boolean).join(" ");
+    await failOpen(prepared.reference, admin);
     return emptyTransfer(customer, prepared.reference);
   }
   const details = account.details;
@@ -667,7 +691,7 @@ async function failOpen(reference: string, detail: string) {
   const sql = await getSql();
   await sql.query(
     "update shop_deposits set status = 'failed', detail = $2, updated_at = now() where reference = $1 and status = 'awaiting' and provider = 'payscribe'",
-    [reference, detail.slice(0, 240)],
+    [reference, detail.slice(0, 500)],
   );
 }
 
