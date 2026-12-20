@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { Button, Field, inputClass } from "@/components/ui";
@@ -67,6 +67,7 @@ function WalletPage() {
   const [statusFilter, setStatusFilter] = useState("all");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const starting = useRef(false);
   const [transfer, setTransfer] = useState<TransferView | null>(null);
   const [checking, setChecking] = useState(false);
   const [now, setNow] = useState(() => Date.now());
@@ -227,6 +228,8 @@ function WalletPage() {
     ? { ...transfer, phase: "expired" as const, label: "Payment expired" }
     : transfer;
   const continueToPayment = async () => {
+    if (starting.current) return;
+    starting.current = true;
     setBusy(true);
     try {
       const res = await beginDeposit({ data: { amount: value, productId } });
@@ -244,6 +247,7 @@ function WalletPage() {
     } catch {
       toast.error(FUNDING_UNAVAILABLE);
     } finally {
+      starting.current = false;
       setBusy(false);
     }
   };
@@ -408,7 +412,7 @@ function WalletPage() {
               </Field>
             </div>
             {quote.fee > 0 ? <p className="mt-2 text-sm text-muted">Wallet receives {naira(quote.credit)}. You transfer {naira(quote.pay)}.</p> : null}
-            <Button className="mt-4 min-h-11 w-full" busy={busy} disabled={gatewayReady !== true} onClick={() => void continueToPayment()}>
+            <Button type="button" className="mt-4 min-h-11 w-full" busy={busy} disabled={gatewayReady !== true} onClick={() => void continueToPayment()}>
               {busy ? "Preparing payment…" : "Continue to payment"}
             </Button>
             <p className="mt-2 text-sm text-muted">{providerName === "Paystack" ? "Paystack opens its own secure page. Card numbers are not entered on VeriLogs." : "The account stays on this page. Transfer the exact amount before the timer ends. Card numbers are not entered on VeriLogs."}</p>

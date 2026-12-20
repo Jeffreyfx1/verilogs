@@ -31,6 +31,11 @@ export const PAYSCRIBE_CREDITED = "Your wallet was credited.";
 export const PAYSCRIBE_REVIEW = "This payment could not be matched to your wallet deposit. Nothing was added.";
 export const PAYSCRIBE_CHECKOUT_FAILED = "A bank account could not be created. Your wallet was not charged. Please try again.";
 export const PAYSCRIBE_ACCOUNT_FAILED = "A bank account could not be created. Your wallet was not charged. Please try again.";
+export const PAYSCRIBE_ALREADY_OPENING = "A payment is already being prepared. Please wait a moment. Your wallet was not charged.";
+export const PAYSCRIBE_AMOUNT_REJECTED = "That transfer is above ₦1,000,000. Choose a smaller amount. Your wallet was not charged.";
+
+/** Dynamic virtual accounts on api.payscribe.ng reject amounts above this with HTTP 400. */
+export const PAYSCRIBE_TRANSFER_MAX = 1_000_000;
 
 export type PayscribeMode = "sandbox" | "live";
 export type PayscribeKeyMode = "unset" | "test" | "live" | "unknown";
@@ -164,12 +169,18 @@ export function payscribeProviderNote(body: unknown) {
   if (!root) return "";
   const description = typeof root.description === "string" ? root.description : "";
   const message = typeof root.message === "string" ? root.message : "";
+  const errorText = typeof root.error === "string" ? root.error : "";
   const title = typeof root.title === "string" ? root.title : "";
   const detail = typeof root.detail === "string" ? root.detail : "";
-  const code = Number(root.status_code);
-  const failed = root.status === false || root.status === "false" || (Number.isFinite(code) && code >= 400);
-  const extra = failed ? [...errorLines(root.errors), ...errorLines(typeof root.message === "object" ? root.message : null)].slice(0, 6).join(" ") : "";
-  return sanitizePayscribeText([description, message, title, detail, extra].filter(Boolean).join(" "));
+  const success = root.status === true || root.status === "true" || root.status === "success";
+  const data = asRecord(root.data);
+  const extra = [
+    ...errorLines(root.errors),
+    ...errorLines(data?.errors),
+    ...errorLines(root.error && typeof root.error === "object" ? root.error : null),
+    ...(success ? [] : errorLines(typeof root.message === "object" ? root.message : null)),
+  ].slice(0, 8).join(" ");
+  return sanitizePayscribeText([description, message, errorText, title, detail, extra].filter(Boolean).join(" "));
 }
 
 /** A missing transaction on the auth probe is accepted. A 401, 403, IP block, or signing refusal is not. */

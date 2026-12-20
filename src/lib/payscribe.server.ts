@@ -4,6 +4,8 @@ import { creditBalance } from "@/lib/shop-wallet.server";
 import type { DepositStatus } from "@/lib/paystack-deposit";
 import {
   PAYSCRIBE_ACCOUNT_FAILED,
+  PAYSCRIBE_ALREADY_OPENING,
+  PAYSCRIBE_AMOUNT_REJECTED,
   PAYSCRIBE_CANCELLED,
   PAYSCRIBE_CHECKOUT_FAILED,
   PAYSCRIBE_CREDITED,
@@ -24,6 +26,7 @@ import {
   payscribeSignPath,
   payscribeSigningSecret,
   payscribeWebhookSecrets,
+  PAYSCRIBE_TRANSFER_MAX,
   parsePayscribeExpiry,
   readPayscribeAccount,
   readPayscribeCheckout,
@@ -201,6 +204,7 @@ async function touchDeposit(input: {
        currency = 'NGN',
        ledger_ref = case when $7 <> '' then $7 else ledger_ref end,
        detail = $8,
+       open_slot = case when $2 in ('awaiting', 'pending_credit') then open_slot else null end,
        last_verify_at = now(),
        verify_attempts = verify_attempts + 1,
        updated_at = now()
@@ -548,19 +552,32 @@ async function prepareDeposit(input: { userId: string; email: string; name: stri
   const email = String(input.email || "").trim().toLowerCase();
   const name = payscribeFullName(input.name);
   const phone = payscribePhone(input.phone);
-  if (!input.userId || !email || credit < 100 || credit > 500000 || charge < credit || charge > 2000000) {
-    return { error: credit < 100 || credit > 500000 ? "Amount must be between ₦100 and ₦500,000." : PAYSCRIBE_CHECKOUT_FAILED, reference: "", credit, charge, email, name, phone };
+  if (!input.userId || !email || credit < 100 || credit > 500000 || charge < credit) {
+    return { error: credit < 100 || credit > 500000 ? "Amount must be between ₦100 and ₦500,000." : PAYSCRIBE_CHECKOUT_FAILED, reference: "", credit, charge, email, name, phone, reused: false };
   }
-  if (!name) return { error: "Add your name on your profile before funding your wallet.", reference: "", credit, charge, email, name, phone };
-  if (!phone) return { error: "Add a Nigerian phone number on your profile before funding your wallet.", reference: "", credit, charge, email, name, phone };
+  if (input.paymentType === "banktransfer" && charge > PAYSCRIBE_TRANSFER_MAX) {
+    return { error: PAYSCRIBE_AMOUNT_REJECTED, reference: "", credit, charge, email, name, phone, reused: false };
+  }
+  if (charge > 2000000) return { error: PAYSCRIBE_CHECKOUT_FAILED, reference: "", credit, charge, email, name, phone, reused: false };
+  if (!name) return { error: "Add your name on your profile before funding your wallet.", reference: "", credit, charge, email, name, phone, reused: false };
+  if (!phone) return { error: "Add a Nigerian phone number on your profile before funding your wallet.", reference: "", credit, charge, email, name, phone, reused: false };
   const reference = "ps_" + crypto.randomUUID().replace(/-/g, "").slice(0, 24);
+  const openSlot = input.paymentType === "banktransfer"
+    ? `ps:${input.userId}:${credit}:${charge}:${input.productId || ""}`.slice(0, 240)
+    : "";
   const sql = await getSql();
-  await sql.query(
-    `insert into shop_deposits (reference, user_id, credit, charge, product_id, status, provider, currency, payment_type, detail)
-     values ($1, $2, $3, $4, $5, 'awaiting', 'payscribe', 'NGN', $6, '')`,
-    [reference, input.userId, credit, charge, input.productId || "", input.paymentType],
+  const inserted = await sql.query<{ reference: string }>(
+    `insert into shop_deposits (reference, user_id, credit, charge, product_id, status, provider, currency, payment_type, detail, open_slot)
+     values ($1, $2, $3, $4, $5, 'awaiting', 'payscribe', 'NGN', $6, '', nullif($7, ''))
+     on conflict (open_slot) do nothing
+     returning reference`,
+    [reference, input.userId, credit, charge, input.productId || "", input.paymentType, openSlot],
   );
-  return { error: "", reference, credit, charge, email, name, phone };
+  if (inserted[0]?.reference) return { error: "", reference: inserted[0].reference, credit, charge, email, name, phone, reused: false };
+  if (!openSlot) return { error: PAYSCRIBE_UNAVAILABLE, reference: "", credit, charge, email, name, phone, reused: false };
+  const existing = await sql.query<{ reference: string }>("select reference from shop_deposits where open_slot = $1 limit 1", [openSlot]);
+  if (!existing[0]?.reference) return { error: PAYSCRIBE_UNAVAILABLE, reference: "", credit, charge, email, name, phone, reused: false };
+  return { error: "", reference: existing[0].reference, credit, charge, email, name, phone, reused: true };
 }
 
 export async function createPayscribeCheckout(input: {
@@ -647,6 +664,22 @@ export async function createPayscribeBankTransfer(input: {
 }) {
   const prepared = await prepareDeposit({ ...input, paymentType: "banktransfer" });
   if (prepared.error || !prepared.reference) return { ...emptyTransfer(prepared.error), reference: prepared.reference };
+  if (prepared.reused) {
+    const existing = await readPayscribeTransfer(prepared.reference, input.userId);
+    if (existing.account && existing.phase === "expired") {
+      const sql = await getSql();
+      await sql.query(
+        "update shop_deposits set status = 'failed', open_slot = null, detail = $2, updated_at = now() where reference = $1 and provider = 'payscribe' and status = 'awaiting'",
+        [prepared.reference, PAYSCRIBE_EXPIRED],
+      );
+      return emptyTransfer(PAYSCRIBE_EXPIRED, prepared.reference);
+    }
+    if (existing.account && (existing.phase === "awaiting" || existing.phase === "processing")) return existing;
+    if (existing.phase === "awaiting" || existing.phase === "processing") return emptyTransfer(PAYSCRIBE_ALREADY_OPENING, prepared.reference);
+    return emptyTransfer(PAYSCRIBE_ACCOUNT_FAILED, prepared.reference);
+  }
+  // Same body as @payscribe/sdk 0.3.8 createDynamic. The live API accepts it before auth.
+  // duration_type must stay "hours" or "minutes"; /virtual-accounts/dynamic is not this endpoint.
   const opened = await payscribePost("collections/virtual-accounts/create", {
     account_type: "dynamic",
     ref: prepared.reference,
@@ -665,11 +698,11 @@ export async function createPayscribeBankTransfer(input: {
     const customer = customerAccountError(failure.clean);
     const checked = new Date().toISOString();
     const admin = [
-      "Account was not returned.",
+      failure.clean || "No provider description.",
       `HTTP ${opened.http}.`,
       failure.code && failure.code !== opened.http ? `Provider code ${failure.code}.` : "",
-      failure.clean || "No provider description.",
       failure.clean ? "" : `Keys ${failure.keys}. Nested ${failure.nested || "none"}.`,
+      "Account was not returned.",
       `Checked ${checked}.`,
     ].filter(Boolean).join(" ");
     await failOpen(prepared.reference, admin);
@@ -705,7 +738,7 @@ export async function createPayscribeBankTransfer(input: {
 async function failOpen(reference: string, detail: string) {
   const sql = await getSql();
   await sql.query(
-    "update shop_deposits set status = 'failed', detail = $2, updated_at = now() where reference = $1 and status = 'awaiting' and provider = 'payscribe'",
+    "update shop_deposits set status = 'failed', detail = $2, open_slot = null, updated_at = now() where reference = $1 and status = 'awaiting' and provider = 'payscribe'",
     [reference, detail.slice(0, 500)],
   );
 }
@@ -753,7 +786,7 @@ export async function cancelPayscribeTransfer(reference: string, userId: string)
   if (!isPayscribeReference(clean) || !userId) return emptyTransfer("That payment was not found.");
   const sql = await getSql();
   await sql.query(
-    `update shop_deposits set status = 'cancelled', detail = $3, updated_at = now()
+    `update shop_deposits set status = 'cancelled', detail = $3, open_slot = null, updated_at = now()
      where reference = $1 and user_id = $2 and provider = 'payscribe' and status = 'awaiting'`,
     [clean, userId, PAYSCRIBE_CANCELLED],
   );
@@ -849,7 +882,7 @@ export async function listPayscribePayments(query: string, filter: string) {
       provider: "Payscribe",
       bank: row.transfer_bank || "",
       accountHint: maskAccount(row.transfer_account || ""),
-      detail: String(row.detail || "").slice(0, 180),
+      detail: String(row.detail || "").slice(0, 500),
       verifyAttempts: Number(row.verify_attempts) || 0,
       lastVerifyAt: row.last_verify_at ? new Date(row.last_verify_at).toISOString() : "",
       lastRecoverAt: row.last_recover_at ? new Date(row.last_recover_at).toISOString() : "",

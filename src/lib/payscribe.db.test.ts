@@ -583,3 +583,93 @@ test("a cancelled deposit is credited once if a later exact verify succeeds", as
     setPayscribeFetcher(null);
   }
 });
+
+test("an errors-only body is kept for the admin even when Payscribe omits status", async () => {
+  useSandbox();
+  await seed("usr_ps_bare");
+  setPayscribeFetcher(async () => new Response(JSON.stringify({
+    errors: { "customer.phone": ["The phone format is invalid."] },
+  }), { status: 400, headers: { "Content-Type": "application/json" } }));
+  try {
+    const missing = await createPayscribeBankTransfer({
+      userId: "usr_ps_bare", email: "ada@example.com", name: "Ada Lovelace", phone: "08031234567", credit: 2000, charge: 2000, productId: "",
+    });
+    assert.match(missing.error, /Nigerian phone number/i);
+    assert.equal(missing.error.includes("format is invalid"), false);
+    assert.equal(missing.account, "");
+    const sql = await getSql();
+    const row = await sql.query<{ status: string; detail: string }>("select status, detail from shop_deposits where reference = $1", [missing.reference]);
+    assert.equal(row[0]?.status, "failed");
+    assert.match(row[0]?.detail || "", /^customer\.phone: The phone format is invalid\./);
+    assert.match(row[0]?.detail || "", /HTTP 400/);
+    const desk = await listPayscribePayments(missing.reference, "failed");
+    const shown = desk.rows.find((item) => item.reference === missing.reference)?.detail || "";
+    assert.match(shown, /phone format is invalid/i);
+    assert.equal(await balance("usr_ps_bare"), 0);
+  } finally {
+    setPayscribeFetcher(null);
+  }
+});
+
+test("a transfer above the documented ₦1,000,000 maximum never calls Payscribe", async () => {
+  useSandbox();
+  await seed("usr_ps_max");
+  let calls = 0;
+  setPayscribeFetcher(async () => {
+    calls += 1;
+    return new Response("{}", { status: 500 });
+  });
+  try {
+    const rejected = await createPayscribeBankTransfer({
+      userId: "usr_ps_max", email: "ada@example.com", name: "Ada Lovelace", phone: "08031234567", credit: 500000, charge: 1000001, productId: "",
+    });
+    assert.match(rejected.error, /1,000,000/);
+    assert.match(rejected.error, /not charged/i);
+    assert.equal(rejected.reference, "");
+    assert.equal(calls, 0);
+    const sql = await getSql();
+    const rows = await sql.query("select reference from shop_deposits where user_id = 'usr_ps_max'");
+    assert.equal(rows.length, 0);
+    assert.equal(await balance("usr_ps_max"), 0);
+  } finally {
+    setPayscribeFetcher(null);
+  }
+});
+
+test("a second click reuses the open deposit and does not create another Payscribe account", async () => {
+  useSandbox();
+  await seed("usr_ps_double");
+  let calls = 0;
+  setPayscribeFetcher(async () => {
+    calls += 1;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    return new Response(JSON.stringify({
+      status: true,
+      data: { details: { account: { account_number: "0123456789", bank_name: "Mock Bank", account_name: "VERILOGS" }, expiry_date: "2027-06-20 01:00:00" } },
+    }), { status: 200 });
+  });
+  const input = {
+    userId: "usr_ps_double", email: "ada@example.com", name: "Ada Lovelace", phone: "08031234567", credit: 2000, charge: 2000, productId: "",
+  };
+  try {
+    const [first, second] = await Promise.all([
+      createPayscribeBankTransfer(input),
+      createPayscribeBankTransfer(input),
+    ]);
+    assert.equal(calls, 1);
+    assert.equal(first.reference, second.reference);
+    const opened = first.account ? first : second;
+    assert.equal(opened.account, "0123456789");
+    const again = await createPayscribeBankTransfer(input);
+    assert.equal(again.reference, opened.reference);
+    assert.equal(again.account, "0123456789");
+    assert.equal(again.error, "");
+    assert.equal(calls, 1);
+    const sql = await getSql();
+    const rows = await sql.query("select reference from shop_deposits where user_id = 'usr_ps_double' and provider = 'payscribe'");
+    assert.equal(rows.length, 1);
+    assert.equal(await balance("usr_ps_double"), 0);
+  } finally {
+    setPayscribeFetcher(null);
+  }
+});

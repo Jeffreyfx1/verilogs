@@ -132,6 +132,9 @@ test("outbound signing uses the published five-line string and does not replace 
   assert.equal(payscribeOutboundSecret({ PAYSCRIBE_ENV: "live", PAYSCRIBE_SECRET_KEY: "pk_live_public" }), "");
   assert.equal(readPayscribeEnv({ PAYSCRIBE_ENV: "live", PAYSCRIBE_SECRET_KEY: "pk_live_public" }).checkoutReady, false);
   assert.equal(payscribeProviderNote({ status: false, errors: { "customer.phone": ["The phone format is invalid."] } }), "customer.phone: The phone format is invalid.");
+  assert.equal(payscribeProviderNote({ errors: { order: ["The order field is required."] } }), "order: The order field is required.");
+  assert.equal(payscribeProviderNote({ error: { phone: "The phone field is required." } }), "phone: The phone field is required.");
+  assert.equal(payscribeProviderNote({ status: true, description: "created", message: { details: { account_number: "0123456789" } } }), "created");
   assert.match(payscribeProviderNote("<html><body>Bad Request</body></html>"), /Bad Request/);
   assert.equal(payscribeProviderNote("<html>bearer ps_sk_live_secret</html>").includes("ps_sk_live_"), false);
   assert.equal(payscribeAuthState(200, { status: false, description: "Your server IP address (1.2.3.4) is not whitelisted", status_code: 403 }), "rejected");
