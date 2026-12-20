@@ -230,6 +230,35 @@ test("a virtual account response without an account number is not invented", asy
   }
 });
 
+test("official flat account_number is stored and does not credit the wallet", async () => {
+  useSandbox();
+  await seed("usr_ps_flat");
+  setPayscribeFetcher(async () => new Response(JSON.stringify({
+    status: true,
+    status_code: 200,
+    message: { details: { account_number: "0987654321", customer: { id: "cus_456", name: "John Doe" } } },
+  }), { status: 200 }));
+  try {
+    const opened = await createPayscribeBankTransfer({
+      userId: "usr_ps_flat", email: "ada@example.com", name: "Ada Lovelace", phone: "08031234567", credit: 2000, charge: 2000, productId: "",
+    });
+    assert.equal(opened.error, "");
+    assert.equal(opened.account, "0987654321");
+    assert.equal(opened.bank, "");
+    assert.equal(await balance("usr_ps_flat"), 0);
+    const sql = await getSql();
+    const row = await sql.query<{ status: string; transfer_account: string; transfer_bank: string }>(
+      "select status, transfer_account, transfer_bank from shop_deposits where reference = $1",
+      [opened.reference],
+    );
+    assert.equal(row[0]?.status, "awaiting");
+    assert.equal(row[0]?.transfer_account, "0987654321");
+    assert.equal(row[0]?.transfer_bank, "");
+  } finally {
+    setPayscribeFetcher(null);
+  }
+});
+
 test("requery credits once and refuses pending, missing amount, wrong amount, currency, customer, and reference", async () => {
   useSandbox();
   await seed("usr_ps_verify");

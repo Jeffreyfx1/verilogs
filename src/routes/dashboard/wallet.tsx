@@ -355,8 +355,12 @@ function WalletPage() {
             <p className="mt-3 text-sm text-muted">Amount to transfer</p>
             <p className="text-3xl font-extrabold tracking-tight">{naira(shown.transferAmount || shown.charge)}</p>
             <p className="mt-1 text-xs text-muted">Wallet receives {naira(shown.credit || quote.credit)}.</p>
-            <p className="mt-3 text-sm text-muted">Bank</p>
-            <p className="text-base font-semibold">{shown.bank}</p>
+            {shown.bank ? (
+              <>
+                <p className="mt-3 text-sm text-muted">Bank</p>
+                <p className="text-base font-semibold">{shown.bank}</p>
+              </>
+            ) : <p className="mt-3 text-sm text-muted">The account number was returned without a bank name. Transfer the exact amount to that account.</p>}
             <p className="mt-3 text-sm text-muted">Account number</p>
             <p className="break-all font-mono text-2xl font-extrabold tracking-wide">{shown.account}</p>
             {shown.accountName ? <p className="mt-2 text-sm">Account name: <span className="font-semibold">{shown.accountName}</span></p> : null}

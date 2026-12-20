@@ -61,6 +61,22 @@ test("phone and account parsers do not invent values", () => {
   const textAccount = readPayscribeAccount({ data: { details: { account: "0123456789", bank_name: "Mock Bank" } } });
   assert.equal(textAccount.details?.account, "0123456789");
   assert.equal(readPayscribeAccount({ data: { number: "0123456789", bank_name: "Mock Bank" } }).ok, false);
+  const official = readPayscribeAccount({
+    message: { details: { account_number: "0987654321", customer: { id: "cus_456", name: "John Doe" } } },
+  });
+  assert.equal(official.ok, true);
+  assert.equal(official.details?.account, "0987654321");
+  assert.equal(official.details?.bank, "");
+  assert.equal(official.details?.accountName, "");
+  const listed = readPayscribeAccount({
+    status: true,
+    status_code: 200,
+    message: { details: { account: [{ account: "5031240100", bank: "9PSB" }], customer: { name: "Ada Lovelace" } } },
+  });
+  assert.equal(listed.details?.account, "5031240100");
+  assert.equal(listed.details?.bank, "9PSB");
+  assert.equal(readPayscribeAccount({ status: false, description: "Virtual account is not enabled", message: { details: { account_number: "0987654321" } } }).ok, false);
+  assert.equal(readPayscribeAccount({ status_code: 400, message: { details: { account_number: "0987654321", bank: "9PSB" } } }).ok, false);
 });
 
 test("hosted checkout accepts only checkout.payscribe.co", () => {

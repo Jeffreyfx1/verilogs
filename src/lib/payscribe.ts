@@ -204,10 +204,15 @@ function accountDigits(value: unknown) {
 function bankLabel(row: Record<string, unknown> | null) {
   if (!row) return "";
   for (const key of ["bank_name", "bankName", "bank"]) {
-    const value = String(row[key] ?? "").trim();
-    if (value) return value.slice(0, 80);
+    const value = row[key];
+    if (typeof value === "string" && value.trim()) return value.trim().slice(0, 80);
+    const nested = asRecord(value);
+    if (!nested) continue;
+    const name = String(nested.bank_name || nested.bankName || nested.name || "").trim();
+    if (name) return name.slice(0, 80);
   }
-  return "";
+  const code = String(row.bank_code || row.bankCode || "").trim();
+  return code ? code.slice(0, 40) : "";
 }
 
 function expiryText(row: Record<string, unknown> | null) {
@@ -241,6 +246,16 @@ function bucketsOf(root: Record<string, unknown>) {
   return rows;
 }
 
+function withAccountNumber(row: Record<string, unknown>) {
+  const existing = accountDigits(row.account_number || row.accountNumber || row.number);
+  if (existing.length >= 6 && existing.length <= 20) return row;
+  if (typeof row.account === "string" || typeof row.account === "number") {
+    const inline = accountDigits(row.account);
+    if (inline.length >= 6 && inline.length <= 20) return { ...row, account_number: inline };
+  }
+  return row;
+}
+
 function accountRows(bucket: Record<string, unknown>) {
   const found: Record<string, unknown>[] = [];
   for (const key of ["account", "accounts", "virtual_account", "bank_account"]) {
@@ -250,45 +265,48 @@ function accountRows(bucket: Record<string, unknown>) {
         if (typeof item === "string" || typeof item === "number") found.push({ ...bucket, account_number: item });
         else {
           const row = asRecord(item);
-          if (row) found.push(row);
+          if (row) found.push(withAccountNumber(row));
         }
       }
     } else if (typeof value === "string" || typeof value === "number") {
       found.push({ ...bucket, account_number: value });
     } else {
       const row = asRecord(value);
-      if (row) found.push(row);
+      if (row) found.push(withAccountNumber(row));
     }
   }
   if (accountDigits(bucket.account_number || bucket.accountNumber).length >= 6) found.push(bucket);
   return found;
 }
 
-/** Reads only account fields Payscribe returned. A missing number or bank is not invented. */
+/** Reads only account fields Payscribe returned. A missing number is not invented. A missing bank stays blank. */
 export function readPayscribeAccount(body: unknown): { ok: boolean; details: PayscribeAccount | null } {
   const root = asRecord(body);
   if (!root) return { ok: false, details: null };
+  if (root.status === false || root.status === "false") return { ok: false, details: null };
+  const statusCode = Number(root.status_code);
+  if (Number.isFinite(statusCode) && statusCode >= 400) return { ok: false, details: null };
+  let fallback: PayscribeAccount | null = null;
   for (const bucket of bucketsOf(root)) {
     for (const account of accountRows(bucket)) {
       const number = accountDigits(account.account_number || account.accountNumber || account.number);
+      if (number.length < 6 || number.length > 20) continue;
       const bank = bankLabel(account) || bankLabel(bucket);
-      if (number.length < 6 || number.length > 20 || !bank) continue;
       const accountName = String(account.account_name || account.accountName || bucket.account_name || bucket.accountName || "").trim().slice(0, 120);
       const transactionId = String(bucket.trans_id || account.trans_id || bucket.transaction_id || root.trans_id || "").trim().slice(0, 80);
-      return {
-        ok: true,
-        details: {
-          account: number,
-          bank,
-          accountName,
-          expiresAt: expiryText(bucket) || expiryText(account) || expiryText(asRecord(root.data)) || expiryText(asRecord(root.message)),
-          note: "",
-          transactionId,
-        },
+      const details: PayscribeAccount = {
+        account: number,
+        bank,
+        accountName,
+        expiresAt: expiryText(bucket) || expiryText(account) || expiryText(asRecord(root.data)) || expiryText(asRecord(root.message)),
+        note: "",
+        transactionId,
       };
+      if (bank) return { ok: true, details };
+      fallback ??= details;
     }
   }
-  return { ok: false, details: null };
+  return fallback ? { ok: true, details: fallback } : { ok: false, details: null };
 }
 
 export function readPayscribeCheckout(body: unknown): { token: string; url: string; expiresAt: string } | null {
