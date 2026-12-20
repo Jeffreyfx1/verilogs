@@ -23,7 +23,7 @@ import {
   hostedCheckoutUrl,
   isFlutterwaveReference,
   isFlutterwaveTransactionId,
-  normalizeFlutterwaveHash,
+  flutterwaveConfiguredHash,
   parseFlutterwaveExpiry,
   paymentPhase,
   readBankTransferCharge,
@@ -464,7 +464,7 @@ export async function verifyAndSettleFlutterwave(input: { txRef: string; transac
 }
 
 export async function acceptFlutterwaveWebhook(raw: string, hashHeader: string | null | FlutterwaveWebhookHeader[], seen: string[] = []): Promise<FlutterwaveSettle & { event: string }> {
-  const hash = normalizeFlutterwaveHash(String(process.env.FLW_SECRET_HASH || ""));
+  const hash = flutterwaveConfiguredHash();
   const presented = Array.isArray(hashHeader) ? hashHeader : [{ name: "verif-hash", value: String(hashHeader || "") }];
   const verdict = verifyFlutterwaveWebhook(raw, presented, hash);
   const seenLabel = [...new Set([...seen.map((name) => name.toLowerCase()), verdict.seen].filter(Boolean))].join(",").slice(0, 120);
@@ -862,6 +862,8 @@ export type FlutterwavePaymentRow = {
   lastRecoverAt: string;
   paidAt: string;
   updatedAt: string;
+  createdAt: string;
+  currency: string;
   webhookStatus: string;
   webhookAt: string;
   recovery: string;
@@ -872,7 +874,7 @@ export type FlutterwavePaymentRow = {
 export async function listFlutterwavePayments(query: string, filter: string) {
   const sql = await getSql();
   const [deposits, accounts, hooks, audits, balances, ledgerSums] = await Promise.all([
-    sql.query<TransferRow & { ledger_ref?: string }>(
+    sql.query<TransferRow & { created_at?: string | null; currency?: string }>(
       `select reference, user_id, credit, charge, status, provider,
               coalesce(transfer_account, '') as transfer_account,
               coalesce(transfer_bank, '') as transfer_bank,
@@ -886,8 +888,9 @@ export async function listFlutterwavePayments(query: string, filter: string) {
               coalesce(gateway_status, '') as gateway_status,
               coalesce(payment_type, '') as payment_type,
               coalesce(detail, '') as detail,
+              coalesce(currency, 'NGN') as currency,
               coalesce(ledger_ref, '') as ledger_ref,
-              last_verify_at, last_recover_at, paid_at, updated_at
+              last_verify_at, last_recover_at, paid_at, updated_at, created_at
        from shop_deposits
        where provider = 'flutterwave'
        order by updated_at desc
@@ -943,6 +946,8 @@ export async function listFlutterwavePayments(query: string, filter: string) {
       lastRecoverAt: stamp(row.last_recover_at),
       paidAt: stamp(row.paid_at),
       updatedAt: stamp(row.updated_at),
+      createdAt: stamp(row.created_at),
+      currency: row.currency || "NGN",
       webhookStatus: hook?.status || "",
       webhookAt: stamp(hook?.created_at),
       recovery: audit ? `${audit.action} · ${stamp(audit.created_at)}` : "",

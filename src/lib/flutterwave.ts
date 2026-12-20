@@ -73,8 +73,29 @@ export function normalizeFlutterwaveHash(value: string): string {
   return hash;
 }
 
+function firstEnv(env: NodeJS.ProcessEnv, names: string[]) {
+  for (const name of names) {
+    const value = env[name];
+    if (typeof value === "string" && value.trim()) return value;
+  }
+  return "";
+}
+
+/** FLW_* remains the working name. FLUTTERWAVE_* is used only when the matching FLW_* value is empty. */
+export function flutterwaveSecretValue(env: NodeJS.ProcessEnv = process.env) {
+  return firstEnv(env, ["FLW_SECRET_KEY", "FLUTTERWAVE_SECRET_KEY"]);
+}
+
+export function flutterwavePublicValue(env: NodeJS.ProcessEnv = process.env) {
+  return firstEnv(env, ["FLW_PUBLIC_KEY", "FLUTTERWAVE_PUBLIC_KEY"]);
+}
+
+export function flutterwaveConfiguredHash(env: NodeJS.ProcessEnv = process.env) {
+  return normalizeFlutterwaveHash(firstEnv(env, ["FLW_SECRET_HASH", "FLUTTERWAVE_WEBHOOK_SECRET", "FLUTTERWAVE_SECRET_HASH"]));
+}
+
 export function flutterwaveBearer(env: NodeJS.ProcessEnv = process.env): string {
-  return normalizeFlutterwaveKey(String(env.FLW_SECRET_KEY || ""), "secret");
+  return normalizeFlutterwaveKey(flutterwaveSecretValue(env), "secret");
 }
 
 function keyMode(value: string, kind: "secret" | "public"): KeyMode {
@@ -91,11 +112,11 @@ function keyMode(value: string, kind: "secret" | "public"): KeyMode {
 }
 
 export function readFlutterwaveEnv(env: NodeJS.ProcessEnv = process.env): FlutterwaveEnv {
-  const raw = unwrapValue(String(env.FLW_ENV || "")).toLowerCase();
+  const raw = unwrapValue(firstEnv(env, ["FLW_ENV", "FLUTTERWAVE_ENV"])).toLowerCase();
   const mode: FlutterwaveMode | "" = raw === "sandbox" || raw === "test" ? "sandbox" : raw === "live" || raw === "production" || raw === "prod" ? "live" : "";
-  const publicKey = normalizeFlutterwaveKey(String(env.FLW_PUBLIC_KEY || ""), "public");
-  const secret = normalizeFlutterwaveKey(String(env.FLW_SECRET_KEY || ""), "secret");
-  const hash = normalizeFlutterwaveHash(String(env.FLW_SECRET_HASH || ""));
+  const publicKey = normalizeFlutterwaveKey(flutterwavePublicValue(env), "public");
+  const secret = normalizeFlutterwaveKey(flutterwaveSecretValue(env), "secret");
+  const hash = flutterwaveConfiguredHash(env);
   const publicKeyMode = keyMode(publicKey, "public");
   const secretKeyMode = keyMode(secret, "secret");
   const expected = mode === "sandbox" ? "test" : mode === "live" ? "live" : "";
@@ -132,7 +153,7 @@ export function flutterwaveOutboundSecret(env: NodeJS.ProcessEnv = process.env):
   if (!cfg.checkoutReady) return "";
   if (cfg.mode === "sandbox" && cfg.secretKeyMode === "live") return "";
   if (cfg.mode === "live" && cfg.secretKeyMode === "test") return "";
-  return normalizeFlutterwaveKey(String(env.FLW_SECRET_KEY || ""), "secret");
+  return normalizeFlutterwaveKey(flutterwaveSecretValue(env), "secret");
 }
 export function customerCanFund(env: FlutterwaveEnv, authState: FlutterwaveAuthState) {
   return env.checkoutReady && authState === "ok";

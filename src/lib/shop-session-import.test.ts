@@ -15,7 +15,7 @@ test("shop session calls keep the TanStack server cookie import", () => {
   assert.equal(pub.includes("flutterwaveReason"), false);
   assert.equal(pub.includes("FLW_SECRET"), false);
   assert.match(pub, /customerCanFundPayscribe/);
-  assert.match(pub, /provider: "payscribe"/);
+  assert.match(pub, /provider: active/);
   assert.equal(pub.includes("payscribeReason"), false);
   assert.equal(pub.includes("PAYSCRIBE_SECRET"), false);
   assert.match(pub, /provider/);

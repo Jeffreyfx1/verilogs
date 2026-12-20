@@ -1,6 +1,6 @@
 import { deleteCookie, getCookie, getRequestUrl, setCookie } from "@tanstack/react-start/server";
 import { customerCanFund, readFlutterwaveEnv } from "@/lib/flutterwave";
-import { activeDepositProvider, customerCanFundPayscribe, isPayscribeReference, readPayscribeEnv } from "@/lib/payscribe";
+import { customerCanFundPayscribe, isPayscribeReference, readPayscribeEnv } from "@/lib/payscribe";
 import { sessionCookieOptions, sessionCookieSecure, authLogLine } from "@/lib/session-cookie";
 import { getSql } from "@/lib/db";
 import { freshData, normalizeData, quoteProduct, resolveNumberServer, serverLabel, topupQuote, withAdminLogin, type Data, type Order, type Product, type SyncReport } from "@/lib/catalog";
@@ -1888,15 +1888,25 @@ export async function creditPaystack(reference: string, expectedUserId?: string 
   return { error: applied.error, bought: applied.bought, orderId: applied.orderId, state: expect ? applied.state : null, credited: applied.settled.status === "credited" };
 }
 
-export async function adminReconcileDeposit(reference: string, mode: "check" | "credit" | "manual", reason = "") {
+export async function adminReconcileDeposit(reference: string, mode: "check" | "credit" | "manual", reason = "", expected = "") {
   const admin = await adminContext();
   if (!admin) return { error: "Only an admin can do that.", status: "" };
   const clean = String(reference || "").trim();
   if (!clean) return { error: "Enter the payment reference.", status: "" };
   const { depositProvider } = await import("@/lib/flutterwave.server");
-  const provider = clean.startsWith("ps_") ? "payscribe" : clean.startsWith("fw_") ? "flutterwave" : await depositProvider(clean);
-  if (provider === "payscribe") return adminReconcilePayscribe(admin.userId, clean, mode, reason);
-  if (provider === "flutterwave") return adminReconcileFlutterwave(admin.userId, clean, mode, reason);
+  const { isDepositProvider } = await import("@/lib/payment-gateway");
+  const stored = await depositProvider(clean);
+  const wanted = isDepositProvider(expected) ? expected : "";
+  if (!stored) {
+    if (!wanted) return { error: "No matching deposit record.", status: "missing" };
+    const { inspectUnmatched } = await import("@/lib/payment-gateway.server");
+    const looked = await inspectUnmatched(wanted, clean);
+    return { error: "No matching deposit record.", status: looked || "missing" };
+  }
+  if (wanted && stored !== wanted) return { error: "That reference belongs to another provider.", status: stored };
+  if (stored === "payscribe") return adminReconcilePayscribe(admin.userId, clean, mode, reason);
+  if (stored === "flutterwave") return adminReconcileFlutterwave(admin.userId, clean, mode, reason);
+  if (stored !== "paystack") return { error: "That payment provider is not supported.", status: stored };
   const why = reason.trim().slice(0, 180);
   if ((mode === "credit" || mode === "manual") && why.length < 8) return { error: "Write why this correction is being made.", status: "" };
   const { verifyPaystack, logDepositAction } = await import("@/lib/paystack-deposit.server");
@@ -1911,7 +1921,8 @@ export async function adminReconcileDeposit(reference: string, mode: "check" | "
   }
   const applied = await applyVerifiedPaystack(checked.verified, { force: mode === "credit", acceptManual: mode === "manual" });
   await logDepositAction(admin.userId, clean, `${mode} ${applied.settled.status} ${why} ${applied.error || "ok"}`.trim());
-  return { error: applied.error, status: applied.settled.status };
+  const already = applied.settled.status === "credited" && applied.settled.applied === false;
+  return { error: applied.error, status: applied.settled.status, message: already ? "This payment was already credited." : applied.error || "" };
 }
 
 export async function adminRecheckDeposits() {
@@ -2010,8 +2021,20 @@ export async function creditFromWebhook(raw: string, signature: string | null) {
   });
 }
 
-export async function startPaystack(_amount: number, _productId = "") {
-  return { error: "Wallet funding is temporarily unavailable. Please try again later." };
+export async function startPaystack(amount: number, productId = "") {
+  const n = Math.round(amount);
+  const empty = { error: "Wallet funding is temporarily unavailable. Please try again later.", url: "", reference: "", credit: 0, charge: 0 };
+  if (n < 100 || n > 500000) return { ...empty, error: "Amount must be between ₦100 and ₦500,000." };
+  const session = await readSession();
+  if (!session.userId) return { ...empty, error: "Sign in first." };
+  const doc = await loadLight();
+  const user = doc.users.find((item) => item.id === session.userId);
+  if (!user) return { ...empty, error: "Sign in first." };
+  if (!user.email) return { ...empty, error: "Add an email to your account before funding your wallet." };
+  const quote = topupQuote(n, doc.settings);
+  if (quote.pay > 2000000) return { ...empty, error: "That top up plus the site charge is too large." };
+  const { initializePaystackCheckout } = await import("@/lib/paystack-deposit.server");
+  return initializePaystackCheckout({ userId: user.id, email: user.email, credit: quote.credit, charge: quote.pay, productId });
 }
 
 async function rememberFlutterwaveCredit(settled: { status: string; userId: string; amount: number; applied: boolean; balance: number; productId: string; reference: string; message: string }) {
@@ -2048,12 +2071,49 @@ async function rememberFlutterwaveCredit(settled: { status: string; userId: stri
   });
 }
 
-export async function startFlutterwave(_amount: number, _productId = "") {
-  return { error: "Wallet funding is temporarily unavailable. Please try again later.", url: "", reference: "" };
+const flutterwaveTransferError = (error: string) => ({
+  error,
+  reference: "",
+  credit: 0,
+  charge: 0,
+  account: "",
+  bank: "",
+  accountName: "",
+  transferAmount: 0,
+  expiresAt: "",
+  expiresMs: null as number | null,
+  note: "",
+  url: "",
+  phase: "failed" as const,
+  label: "Payment failed",
+});
+
+export async function startFlutterwave(amount: number, productId = "") {
+  const opened = await startFlutterwaveTransfer(amount, productId);
+  return { ...opened, url: "" };
 }
 
-export async function startFlutterwaveTransfer(_amount: number, _productId = "") {
-  return { error: "Wallet funding is temporarily unavailable. Please try again later.", reference: "", credit: 0, charge: 0, account: "", bank: "", accountName: "", transferAmount: 0, expiresAt: "", expiresMs: null, note: "", phase: "failed" as const, label: "Payment failed" };
+export async function startFlutterwaveTransfer(amount: number, productId = "") {
+  const n = Math.round(amount);
+  if (n < 100 || n > 500000) return flutterwaveTransferError("Amount must be between ₦100 and ₦500,000.");
+  const session = await readSession();
+  if (!session.userId) return flutterwaveTransferError("Sign in first.");
+  const doc = await loadLight();
+  const user = doc.users.find((item) => item.id === session.userId);
+  if (!user) return flutterwaveTransferError("Sign in first.");
+  if (!user.email) return flutterwaveTransferError("Add an email to your account before funding your wallet.");
+  const quote = topupQuote(n, doc.settings);
+  if (quote.pay > 2000000) return flutterwaveTransferError("That top up plus the site charge is too large.");
+  const { createFlutterwaveBankTransfer } = await import("@/lib/flutterwave.server");
+  return createFlutterwaveBankTransfer({
+    userId: user.id,
+    email: user.email,
+    name: user.name || "",
+    phone: user.phone || "",
+    credit: quote.credit,
+    charge: quote.pay,
+    productId,
+  });
 }
 
 export async function openFlutterwaveTransfer(reference: string) {
@@ -2185,8 +2245,31 @@ async function rememberPayscribeCredit(settled: { status: string; userId: string
   });
 }
 
+export async function listMyDeposits() {
+  const session = await readSession();
+  if (!session.userId) return [];
+  const { customerDeposits } = await import("@/lib/payment-gateway.server");
+  return customerDeposits(session.userId);
+}
+
 export async function startPayscribe(amount: number, productId = "") {
   return startPayscribeTransfer(amount, productId);
+}
+
+export async function startDeposit(amount: number, productId = "") {
+  const { readActiveDepositProvider } = await import("@/lib/payment-gateway.server");
+  const { providerLabel } = await import("@/lib/payment-gateway");
+  const provider = await readActiveDepositProvider();
+  if (provider === "paystack") {
+    const opened = await startPaystack(amount, productId);
+    return { ...payscribeTransferError(opened.error), ...opened, provider, providerLabel: providerLabel(provider), method: opened.url ? "redirect" as const : "redirect" as const, account: "", bank: "", accountName: "", transferAmount: opened.charge, expiresAt: "", expiresMs: null, note: "", phase: opened.error ? "failed" as const : "awaiting" as const, label: opened.error ? "Payment failed" : "Continue on Paystack" };
+  }
+  if (provider === "flutterwave") {
+    const opened = await startFlutterwaveTransfer(amount, productId);
+    return { ...opened, provider, providerLabel: providerLabel(provider), method: "transfer" as const, url: "" };
+  }
+  const opened = await startPayscribeTransfer(amount, productId);
+  return { ...opened, provider, providerLabel: providerLabel(provider), method: "transfer" as const, url: opened.url || "" };
 }
 
 export async function startPayscribeTransfer(amount: number, productId = "") {
@@ -2324,7 +2407,7 @@ async function adminReconcilePayscribe(adminId: string, reference: string, mode:
   const settled = await verifyAndSettlePayscribe(reference);
   if (settled.phase === "credited") await rememberPayscribeCredit(settled).catch(() => undefined);
   await logDepositAction(adminId, reference, `${mode} ${settled.phase} ${why}`.trim(), "payscribe.reconcile");
-  return { error: settled.phase === "credited" ? "" : settled.message, status: settled.status };
+  return { error: settled.phase === "credited" ? "" : settled.message, status: settled.status, message: settled.message };
 }
 
 async function adminReconcileFlutterwave(adminId: string, reference: string, mode: "check" | "credit" | "manual", reason: string) {
@@ -2345,13 +2428,16 @@ async function adminReconcileFlutterwave(adminId: string, reference: string, mod
   const settled = await verifyAndSettleFlutterwave({ txRef: reference, transactionId: rows[0]?.gateway_tx_id || "" });
   if (settled.phase === "credited") await rememberFlutterwaveCredit(settled).catch(() => undefined);
   await logDepositAction(adminId, reference, `${mode} ${settled.phase} ${why}`.trim(), "flutterwave.reconcile");
-  return { error: settled.phase === "credited" ? "" : settled.message, status: settled.status };
+  return { error: settled.phase === "credited" ? "" : settled.message, status: settled.status, message: settled.message };
 }
 
 export async function publicIntegrationStatus() {
+  const { readActiveDepositProvider } = await import("@/lib/payment-gateway.server");
+  const { customerCanFund } = await import("@/lib/flutterwave");
+  const active = await readActiveDepositProvider();
   const payscribe = readPayscribeEnv();
   let payscribeAuth: "ok" | "rejected" | "unreachable" | "skipped" = "skipped";
-  if (payscribe.secretKeySet) {
+  if (active === "payscribe" && payscribe.secretKeySet) {
     try {
       const { probePayscribeAuth } = await import("@/lib/payscribe.server");
       payscribeAuth = (await probePayscribeAuth()).state;
@@ -2362,11 +2448,26 @@ export async function publicIntegrationStatus() {
       payscribeAuth = "unreachable";
     }
   }
+  let funding = false;
+  if (active === "payscribe") funding = customerCanFundPayscribe(payscribe, payscribeAuth);
+  else if (active === "flutterwave") {
+    const flutterwave = readFlutterwaveEnv();
+    let state: "ok" | "rejected" | "unreachable" | "skipped" = "skipped";
+    if (flutterwave.secretKeySet) {
+      try {
+        const { probeFlutterwaveAuth } = await import("@/lib/flutterwave.server");
+        state = (await probeFlutterwaveAuth()).state;
+      } catch {
+        state = "unreachable";
+      }
+    }
+    funding = customerCanFund(flutterwave, state);
+  } else funding = !!String(process.env.PAYSTACK_SECRET_KEY || "").trim();
   return {
     google: !!(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET),
-    funding: customerCanFundPayscribe(payscribe, payscribeAuth),
+    funding,
     flutterwave: false,
-    provider: "payscribe" as const,
+    provider: active,
     release: String(process.env.RENDER_GIT_COMMIT || "").slice(0, 40),
   };
 }
@@ -2394,6 +2495,7 @@ export async function adminIntegrationStatus() {
   const { probePayscribeAuth, latestPayscribeSignals } = await import("@/lib/payscribe.server");
   const payscribeAuth = await probePayscribeAuth();
   const payscribeSignals = await latestPayscribeSignals().catch(() => ({ webhook: "unset" as const, webhookAt: "", webhookError: "", lastRecover: "", pendingUncredited: 0 }));
+  const { readActiveDepositProvider } = await import("@/lib/payment-gateway.server");
   return {
     error: "" as const,
     paystack: !!process.env.PAYSTACK_SECRET_KEY,
@@ -2401,7 +2503,7 @@ export async function adminIntegrationStatus() {
     google: !!(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET),
     ai: !!(process.env.GEMINI_API_KEY?.trim() || ((process.env.VERA_PROVIDER || "").trim().toLowerCase() === "xai" && process.env.XAI_API_KEY?.trim())),
     appUrl: process.env.APP_URL || "",
-    depositProvider: activeDepositProvider(),
+    depositProvider: await readActiveDepositProvider(),
     flutterwave: customerCanFund(flutterwave, auth.state),
     flutterwaveConfigured: flutterwave.checkoutReady,
     flutterwaveEnv: flutterwave.mode,

@@ -34,12 +34,13 @@ import { Route as AdminComplaintsRouteImport } from './routes/admin/complaints'
 import { Route as AdminContentRouteImport } from './routes/admin/content'
 import { Route as AdminCustomersRouteImport } from './routes/admin/customers'
 import { Route as AdminDepositsRouteImport } from './routes/admin/deposits'
-import { Route as AdminPaymentsRouteImport } from './routes/admin/payments'
+import { Route as AdminGatewaysRouteImport } from './routes/admin/gateways'
 import { Route as AdminHostingRouteImport } from './routes/admin/hosting'
 import { Route as AdminImportRouteImport } from './routes/admin/import'
 import { Route as AdminLogosRouteImport } from './routes/admin/logos'
 import { Route as AdminMappingRouteImport } from './routes/admin/mapping'
 import { Route as AdminOrdersRouteImport } from './routes/admin/orders'
+import { Route as AdminPaymentsRouteImport } from './routes/admin/payments'
 import { Route as AdminPixelRouteImport } from './routes/admin/pixel'
 import { Route as AdminReferralsRouteImport } from './routes/admin/referrals'
 import { Route as AdminRentRouteImport } from './routes/admin/rent'
@@ -69,16 +70,19 @@ import { Route as PurchaseResultOrderIdRouteImport } from './routes/purchase-res
 import { Route as AdminComplaintsIndexRouteImport } from './routes/admin/complaints.index'
 import { Route as AdminComplaintsIdRouteImport } from './routes/admin/complaints.$id'
 import { Route as ApiFlutterwaveWebhookRouteImport } from './routes/api/flutterwave/webhook'
-import { Route as ApiPayscribeWebhookRouteImport } from './routes/api/payscribe/webhook'
 import { Route as ApiGetatextWebhookRouteImport } from './routes/api/getatext/webhook'
 import { Route as ApiGoogleCallbackRouteImport } from './routes/api/google/callback'
 import { Route as ApiGoogleStartRouteImport } from './routes/api/google/start'
+import { Route as ApiPayscribeWebhookRouteImport } from './routes/api/payscribe/webhook'
 import { Route as ApiPaystackWebhookRouteImport } from './routes/api/paystack/webhook'
 import { Route as ApiSiteImageSlotRouteImport } from './routes/api/site-image.$slot'
 import { Route as ApiVeraGeminiCheckRouteImport } from './routes/api/vera/gemini-check'
 import { Route as ApiVeraStreamRouteImport } from './routes/api/vera/stream'
 import { Route as DashboardComplaintsIndexRouteImport } from './routes/dashboard/complaints.index'
 import { Route as DashboardComplaintsIdRouteImport } from './routes/dashboard/complaints.$id'
+import { Route as ApiPaymentsWebhooksFlutterwaveRouteImport } from './routes/api/payments/webhooks/flutterwave'
+import { Route as ApiPaymentsWebhooksPayscribeRouteImport } from './routes/api/payments/webhooks/payscribe'
+import { Route as ApiPaymentsWebhooksPaystackRouteImport } from './routes/api/payments/webhooks/paystack'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -205,9 +209,9 @@ const AdminDepositsRoute = AdminDepositsRouteImport.update({
   path: '/deposits',
   getParentRoute: () => AdminRoute,
 } as any)
-const AdminPaymentsRoute = AdminPaymentsRouteImport.update({
-  id: '/payments',
-  path: '/payments',
+const AdminGatewaysRoute = AdminGatewaysRouteImport.update({
+  id: '/gateways',
+  path: '/gateways',
   getParentRoute: () => AdminRoute,
 } as any)
 const AdminHostingRoute = AdminHostingRouteImport.update({
@@ -233,6 +237,11 @@ const AdminMappingRoute = AdminMappingRouteImport.update({
 const AdminOrdersRoute = AdminOrdersRouteImport.update({
   id: '/orders',
   path: '/orders',
+  getParentRoute: () => AdminRoute,
+} as any)
+const AdminPaymentsRoute = AdminPaymentsRouteImport.update({
+  id: '/payments',
+  path: '/payments',
   getParentRoute: () => AdminRoute,
 } as any)
 const AdminPixelRoute = AdminPixelRouteImport.update({
@@ -380,11 +389,6 @@ const ApiFlutterwaveWebhookRoute = ApiFlutterwaveWebhookRouteImport.update({
   path: '/api/flutterwave/webhook',
   getParentRoute: () => rootRouteImport,
 } as any)
-const ApiPayscribeWebhookRoute = ApiPayscribeWebhookRouteImport.update({
-  id: '/api/payscribe/webhook',
-  path: '/api/payscribe/webhook',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const ApiGetatextWebhookRoute = ApiGetatextWebhookRouteImport.update({
   id: '/api/getatext/webhook',
   path: '/api/getatext/webhook',
@@ -398,6 +402,11 @@ const ApiGoogleCallbackRoute = ApiGoogleCallbackRouteImport.update({
 const ApiGoogleStartRoute = ApiGoogleStartRouteImport.update({
   id: '/api/google/start',
   path: '/api/google/start',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiPayscribeWebhookRoute = ApiPayscribeWebhookRouteImport.update({
+  id: '/api/payscribe/webhook',
+  path: '/api/payscribe/webhook',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiPaystackWebhookRoute = ApiPaystackWebhookRouteImport.update({
@@ -431,6 +440,24 @@ const DashboardComplaintsIdRoute = DashboardComplaintsIdRouteImport.update({
   path: '/$id',
   getParentRoute: () => DashboardComplaintsRoute,
 } as any)
+const ApiPaymentsWebhooksFlutterwaveRoute =
+  ApiPaymentsWebhooksFlutterwaveRouteImport.update({
+    id: '/api/payments/webhooks/flutterwave',
+    path: '/api/payments/webhooks/flutterwave',
+    getParentRoute: () => rootRouteImport,
+  } as any)
+const ApiPaymentsWebhooksPayscribeRoute =
+  ApiPaymentsWebhooksPayscribeRouteImport.update({
+    id: '/api/payments/webhooks/payscribe',
+    path: '/api/payments/webhooks/payscribe',
+    getParentRoute: () => rootRouteImport,
+  } as any)
+const ApiPaymentsWebhooksPaystackRoute =
+  ApiPaymentsWebhooksPaystackRouteImport.update({
+    id: '/api/payments/webhooks/paystack',
+    path: '/api/payments/webhooks/paystack',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -457,12 +484,13 @@ export interface FileRoutesByFullPath {
   '/admin/content': typeof AdminContentRoute
   '/admin/customers': typeof AdminCustomersRoute
   '/admin/deposits': typeof AdminDepositsRoute
-  '/admin/payments': typeof AdminPaymentsRoute
+  '/admin/gateways': typeof AdminGatewaysRoute
   '/admin/hosting': typeof AdminHostingRoute
   '/admin/import': typeof AdminImportRoute
   '/admin/logos': typeof AdminLogosRoute
   '/admin/mapping': typeof AdminMappingRoute
   '/admin/orders': typeof AdminOrdersRoute
+  '/admin/payments': typeof AdminPaymentsRoute
   '/admin/pixel': typeof AdminPixelRoute
   '/admin/referrals': typeof AdminReferralsRoute
   '/admin/rent': typeof AdminRentRoute
@@ -492,10 +520,10 @@ export interface FileRoutesByFullPath {
   '/dashboard/': typeof DashboardIndexRoute
   '/admin/complaints/$id': typeof AdminComplaintsIdRoute
   '/api/flutterwave/webhook': typeof ApiFlutterwaveWebhookRoute
-  '/api/payscribe/webhook': typeof ApiPayscribeWebhookRoute
   '/api/getatext/webhook': typeof ApiGetatextWebhookRoute
   '/api/google/callback': typeof ApiGoogleCallbackRoute
   '/api/google/start': typeof ApiGoogleStartRoute
+  '/api/payscribe/webhook': typeof ApiPayscribeWebhookRoute
   '/api/paystack/webhook': typeof ApiPaystackWebhookRoute
   '/api/site-image/$slot': typeof ApiSiteImageSlotRoute
   '/api/vera/gemini-check': typeof ApiVeraGeminiCheckRoute
@@ -503,6 +531,9 @@ export interface FileRoutesByFullPath {
   '/dashboard/complaints/$id': typeof DashboardComplaintsIdRoute
   '/admin/complaints/': typeof AdminComplaintsIndexRoute
   '/dashboard/complaints/': typeof DashboardComplaintsIndexRoute
+  '/api/payments/webhooks/flutterwave': typeof ApiPaymentsWebhooksFlutterwaveRoute
+  '/api/payments/webhooks/payscribe': typeof ApiPaymentsWebhooksPayscribeRoute
+  '/api/payments/webhooks/paystack': typeof ApiPaymentsWebhooksPaystackRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -526,12 +557,13 @@ export interface FileRoutesByTo {
   '/admin/content': typeof AdminContentRoute
   '/admin/customers': typeof AdminCustomersRoute
   '/admin/deposits': typeof AdminDepositsRoute
-  '/admin/payments': typeof AdminPaymentsRoute
+  '/admin/gateways': typeof AdminGatewaysRoute
   '/admin/hosting': typeof AdminHostingRoute
   '/admin/import': typeof AdminImportRoute
   '/admin/logos': typeof AdminLogosRoute
   '/admin/mapping': typeof AdminMappingRoute
   '/admin/orders': typeof AdminOrdersRoute
+  '/admin/payments': typeof AdminPaymentsRoute
   '/admin/pixel': typeof AdminPixelRoute
   '/admin/referrals': typeof AdminReferralsRoute
   '/admin/rent': typeof AdminRentRoute
@@ -560,10 +592,10 @@ export interface FileRoutesByTo {
   '/dashboard': typeof DashboardIndexRoute
   '/admin/complaints/$id': typeof AdminComplaintsIdRoute
   '/api/flutterwave/webhook': typeof ApiFlutterwaveWebhookRoute
-  '/api/payscribe/webhook': typeof ApiPayscribeWebhookRoute
   '/api/getatext/webhook': typeof ApiGetatextWebhookRoute
   '/api/google/callback': typeof ApiGoogleCallbackRoute
   '/api/google/start': typeof ApiGoogleStartRoute
+  '/api/payscribe/webhook': typeof ApiPayscribeWebhookRoute
   '/api/paystack/webhook': typeof ApiPaystackWebhookRoute
   '/api/site-image/$slot': typeof ApiSiteImageSlotRoute
   '/api/vera/gemini-check': typeof ApiVeraGeminiCheckRoute
@@ -571,6 +603,9 @@ export interface FileRoutesByTo {
   '/dashboard/complaints/$id': typeof DashboardComplaintsIdRoute
   '/admin/complaints': typeof AdminComplaintsIndexRoute
   '/dashboard/complaints': typeof DashboardComplaintsIndexRoute
+  '/api/payments/webhooks/flutterwave': typeof ApiPaymentsWebhooksFlutterwaveRoute
+  '/api/payments/webhooks/payscribe': typeof ApiPaymentsWebhooksPayscribeRoute
+  '/api/payments/webhooks/paystack': typeof ApiPaymentsWebhooksPaystackRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -598,12 +633,13 @@ export interface FileRoutesById {
   '/admin/content': typeof AdminContentRoute
   '/admin/customers': typeof AdminCustomersRoute
   '/admin/deposits': typeof AdminDepositsRoute
-  '/admin/payments': typeof AdminPaymentsRoute
+  '/admin/gateways': typeof AdminGatewaysRoute
   '/admin/hosting': typeof AdminHostingRoute
   '/admin/import': typeof AdminImportRoute
   '/admin/logos': typeof AdminLogosRoute
   '/admin/mapping': typeof AdminMappingRoute
   '/admin/orders': typeof AdminOrdersRoute
+  '/admin/payments': typeof AdminPaymentsRoute
   '/admin/pixel': typeof AdminPixelRoute
   '/admin/referrals': typeof AdminReferralsRoute
   '/admin/rent': typeof AdminRentRoute
@@ -633,10 +669,10 @@ export interface FileRoutesById {
   '/dashboard/': typeof DashboardIndexRoute
   '/admin/complaints/$id': typeof AdminComplaintsIdRoute
   '/api/flutterwave/webhook': typeof ApiFlutterwaveWebhookRoute
-  '/api/payscribe/webhook': typeof ApiPayscribeWebhookRoute
   '/api/getatext/webhook': typeof ApiGetatextWebhookRoute
   '/api/google/callback': typeof ApiGoogleCallbackRoute
   '/api/google/start': typeof ApiGoogleStartRoute
+  '/api/payscribe/webhook': typeof ApiPayscribeWebhookRoute
   '/api/paystack/webhook': typeof ApiPaystackWebhookRoute
   '/api/site-image/$slot': typeof ApiSiteImageSlotRoute
   '/api/vera/gemini-check': typeof ApiVeraGeminiCheckRoute
@@ -644,6 +680,9 @@ export interface FileRoutesById {
   '/dashboard/complaints/$id': typeof DashboardComplaintsIdRoute
   '/admin/complaints/': typeof AdminComplaintsIndexRoute
   '/dashboard/complaints/': typeof DashboardComplaintsIndexRoute
+  '/api/payments/webhooks/flutterwave': typeof ApiPaymentsWebhooksFlutterwaveRoute
+  '/api/payments/webhooks/payscribe': typeof ApiPaymentsWebhooksPayscribeRoute
+  '/api/payments/webhooks/paystack': typeof ApiPaymentsWebhooksPaystackRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -672,12 +711,13 @@ export interface FileRouteTypes {
     | '/admin/content'
     | '/admin/customers'
     | '/admin/deposits'
-    | '/admin/payments'
+    | '/admin/gateways'
     | '/admin/hosting'
     | '/admin/import'
     | '/admin/logos'
     | '/admin/mapping'
     | '/admin/orders'
+    | '/admin/payments'
     | '/admin/pixel'
     | '/admin/referrals'
     | '/admin/rent'
@@ -707,10 +747,10 @@ export interface FileRouteTypes {
     | '/dashboard/'
     | '/admin/complaints/$id'
     | '/api/flutterwave/webhook'
-    | '/api/payscribe/webhook'
     | '/api/getatext/webhook'
     | '/api/google/callback'
     | '/api/google/start'
+    | '/api/payscribe/webhook'
     | '/api/paystack/webhook'
     | '/api/site-image/$slot'
     | '/api/vera/gemini-check'
@@ -718,6 +758,9 @@ export interface FileRouteTypes {
     | '/dashboard/complaints/$id'
     | '/admin/complaints/'
     | '/dashboard/complaints/'
+    | '/api/payments/webhooks/flutterwave'
+    | '/api/payments/webhooks/payscribe'
+    | '/api/payments/webhooks/paystack'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -741,12 +784,13 @@ export interface FileRouteTypes {
     | '/admin/content'
     | '/admin/customers'
     | '/admin/deposits'
-    | '/admin/payments'
+    | '/admin/gateways'
     | '/admin/hosting'
     | '/admin/import'
     | '/admin/logos'
     | '/admin/mapping'
     | '/admin/orders'
+    | '/admin/payments'
     | '/admin/pixel'
     | '/admin/referrals'
     | '/admin/rent'
@@ -775,10 +819,10 @@ export interface FileRouteTypes {
     | '/dashboard'
     | '/admin/complaints/$id'
     | '/api/flutterwave/webhook'
-    | '/api/payscribe/webhook'
     | '/api/getatext/webhook'
     | '/api/google/callback'
     | '/api/google/start'
+    | '/api/payscribe/webhook'
     | '/api/paystack/webhook'
     | '/api/site-image/$slot'
     | '/api/vera/gemini-check'
@@ -786,6 +830,9 @@ export interface FileRouteTypes {
     | '/dashboard/complaints/$id'
     | '/admin/complaints'
     | '/dashboard/complaints'
+    | '/api/payments/webhooks/flutterwave'
+    | '/api/payments/webhooks/payscribe'
+    | '/api/payments/webhooks/paystack'
   id:
     | '__root__'
     | '/'
@@ -812,12 +859,13 @@ export interface FileRouteTypes {
     | '/admin/content'
     | '/admin/customers'
     | '/admin/deposits'
-    | '/admin/payments'
+    | '/admin/gateways'
     | '/admin/hosting'
     | '/admin/import'
     | '/admin/logos'
     | '/admin/mapping'
     | '/admin/orders'
+    | '/admin/payments'
     | '/admin/pixel'
     | '/admin/referrals'
     | '/admin/rent'
@@ -847,10 +895,10 @@ export interface FileRouteTypes {
     | '/dashboard/'
     | '/admin/complaints/$id'
     | '/api/flutterwave/webhook'
-    | '/api/payscribe/webhook'
     | '/api/getatext/webhook'
     | '/api/google/callback'
     | '/api/google/start'
+    | '/api/payscribe/webhook'
     | '/api/paystack/webhook'
     | '/api/site-image/$slot'
     | '/api/vera/gemini-check'
@@ -858,6 +906,9 @@ export interface FileRouteTypes {
     | '/dashboard/complaints/$id'
     | '/admin/complaints/'
     | '/dashboard/complaints/'
+    | '/api/payments/webhooks/flutterwave'
+    | '/api/payments/webhooks/payscribe'
+    | '/api/payments/webhooks/paystack'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -881,14 +932,17 @@ export interface RootRouteChildren {
   ApiClientLogRoute: typeof ApiClientLogRoute
   PurchaseResultOrderIdRoute: typeof PurchaseResultOrderIdRoute
   ApiFlutterwaveWebhookRoute: typeof ApiFlutterwaveWebhookRoute
-  ApiPayscribeWebhookRoute: typeof ApiPayscribeWebhookRoute
   ApiGetatextWebhookRoute: typeof ApiGetatextWebhookRoute
   ApiGoogleCallbackRoute: typeof ApiGoogleCallbackRoute
   ApiGoogleStartRoute: typeof ApiGoogleStartRoute
+  ApiPayscribeWebhookRoute: typeof ApiPayscribeWebhookRoute
   ApiPaystackWebhookRoute: typeof ApiPaystackWebhookRoute
   ApiSiteImageSlotRoute: typeof ApiSiteImageSlotRoute
   ApiVeraGeminiCheckRoute: typeof ApiVeraGeminiCheckRoute
   ApiVeraStreamRoute: typeof ApiVeraStreamRoute
+  ApiPaymentsWebhooksFlutterwaveRoute: typeof ApiPaymentsWebhooksFlutterwaveRoute
+  ApiPaymentsWebhooksPayscribeRoute: typeof ApiPaymentsWebhooksPayscribeRoute
+  ApiPaymentsWebhooksPaystackRoute: typeof ApiPaymentsWebhooksPaystackRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -1068,11 +1122,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminDepositsRouteImport
       parentRoute: typeof AdminRoute
     }
-    '/admin/payments': {
-      id: '/admin/payments'
-      path: '/payments'
-      fullPath: '/admin/payments'
-      preLoaderRoute: typeof AdminPaymentsRouteImport
+    '/admin/gateways': {
+      id: '/admin/gateways'
+      path: '/gateways'
+      fullPath: '/admin/gateways'
+      preLoaderRoute: typeof AdminGatewaysRouteImport
       parentRoute: typeof AdminRoute
     }
     '/admin/hosting': {
@@ -1108,6 +1162,13 @@ declare module '@tanstack/react-router' {
       path: '/orders'
       fullPath: '/admin/orders'
       preLoaderRoute: typeof AdminOrdersRouteImport
+      parentRoute: typeof AdminRoute
+    }
+    '/admin/payments': {
+      id: '/admin/payments'
+      path: '/payments'
+      fullPath: '/admin/payments'
+      preLoaderRoute: typeof AdminPaymentsRouteImport
       parentRoute: typeof AdminRoute
     }
     '/admin/pixel': {
@@ -1313,13 +1374,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiFlutterwaveWebhookRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/api/payscribe/webhook': {
-      id: '/api/payscribe/webhook'
-      path: '/api/payscribe/webhook'
-      fullPath: '/api/payscribe/webhook'
-      preLoaderRoute: typeof ApiPayscribeWebhookRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/api/getatext/webhook': {
       id: '/api/getatext/webhook'
       path: '/api/getatext/webhook'
@@ -1339,6 +1393,13 @@ declare module '@tanstack/react-router' {
       path: '/api/google/start'
       fullPath: '/api/google/start'
       preLoaderRoute: typeof ApiGoogleStartRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/payscribe/webhook': {
+      id: '/api/payscribe/webhook'
+      path: '/api/payscribe/webhook'
+      fullPath: '/api/payscribe/webhook'
+      preLoaderRoute: typeof ApiPayscribeWebhookRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/paystack/webhook': {
@@ -1383,6 +1444,27 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DashboardComplaintsIdRouteImport
       parentRoute: typeof DashboardComplaintsRoute
     }
+    '/api/payments/webhooks/flutterwave': {
+      id: '/api/payments/webhooks/flutterwave'
+      path: '/api/payments/webhooks/flutterwave'
+      fullPath: '/api/payments/webhooks/flutterwave'
+      preLoaderRoute: typeof ApiPaymentsWebhooksFlutterwaveRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/payments/webhooks/payscribe': {
+      id: '/api/payments/webhooks/payscribe'
+      path: '/api/payments/webhooks/payscribe'
+      fullPath: '/api/payments/webhooks/payscribe'
+      preLoaderRoute: typeof ApiPaymentsWebhooksPayscribeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/payments/webhooks/paystack': {
+      id: '/api/payments/webhooks/paystack'
+      path: '/api/payments/webhooks/paystack'
+      fullPath: '/api/payments/webhooks/paystack'
+      preLoaderRoute: typeof ApiPaymentsWebhooksPaystackRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -1408,12 +1490,13 @@ interface AdminRouteChildren {
   AdminContentRoute: typeof AdminContentRoute
   AdminCustomersRoute: typeof AdminCustomersRoute
   AdminDepositsRoute: typeof AdminDepositsRoute
-  AdminPaymentsRoute: typeof AdminPaymentsRoute
+  AdminGatewaysRoute: typeof AdminGatewaysRoute
   AdminHostingRoute: typeof AdminHostingRoute
   AdminImportRoute: typeof AdminImportRoute
   AdminLogosRoute: typeof AdminLogosRoute
   AdminMappingRoute: typeof AdminMappingRoute
   AdminOrdersRoute: typeof AdminOrdersRoute
+  AdminPaymentsRoute: typeof AdminPaymentsRoute
   AdminPixelRoute: typeof AdminPixelRoute
   AdminReferralsRoute: typeof AdminReferralsRoute
   AdminRentRoute: typeof AdminRentRoute
@@ -1433,12 +1516,13 @@ const AdminRouteChildren: AdminRouteChildren = {
   AdminContentRoute: AdminContentRoute,
   AdminCustomersRoute: AdminCustomersRoute,
   AdminDepositsRoute: AdminDepositsRoute,
-  AdminPaymentsRoute: AdminPaymentsRoute,
+  AdminGatewaysRoute: AdminGatewaysRoute,
   AdminHostingRoute: AdminHostingRoute,
   AdminImportRoute: AdminImportRoute,
   AdminLogosRoute: AdminLogosRoute,
   AdminMappingRoute: AdminMappingRoute,
   AdminOrdersRoute: AdminOrdersRoute,
+  AdminPaymentsRoute: AdminPaymentsRoute,
   AdminPixelRoute: AdminPixelRoute,
   AdminReferralsRoute: AdminReferralsRoute,
   AdminRentRoute: AdminRentRoute,
@@ -1528,14 +1612,17 @@ const rootRouteChildren: RootRouteChildren = {
   ApiClientLogRoute: ApiClientLogRoute,
   PurchaseResultOrderIdRoute: PurchaseResultOrderIdRoute,
   ApiFlutterwaveWebhookRoute: ApiFlutterwaveWebhookRoute,
-  ApiPayscribeWebhookRoute: ApiPayscribeWebhookRoute,
   ApiGetatextWebhookRoute: ApiGetatextWebhookRoute,
   ApiGoogleCallbackRoute: ApiGoogleCallbackRoute,
   ApiGoogleStartRoute: ApiGoogleStartRoute,
+  ApiPayscribeWebhookRoute: ApiPayscribeWebhookRoute,
   ApiPaystackWebhookRoute: ApiPaystackWebhookRoute,
   ApiSiteImageSlotRoute: ApiSiteImageSlotRoute,
   ApiVeraGeminiCheckRoute: ApiVeraGeminiCheckRoute,
   ApiVeraStreamRoute: ApiVeraStreamRoute,
+  ApiPaymentsWebhooksFlutterwaveRoute: ApiPaymentsWebhooksFlutterwaveRoute,
+  ApiPaymentsWebhooksPayscribeRoute: ApiPaymentsWebhooksPayscribeRoute,
+  ApiPaymentsWebhooksPaystackRoute: ApiPaymentsWebhooksPaystackRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

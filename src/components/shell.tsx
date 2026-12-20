@@ -88,6 +88,7 @@ export function AppShell({ admin, children }: { admin?: boolean; children: React
     { to: "/admin/pixel", label: "TikTok Pixel", icon: glyph.posts },
     { to: "/admin/brand", label: "Homepage & logo", icon: glyph.store },
     { to: "/admin/hosting", label: "Hosting & payments", icon: glyph.settings },
+    { to: "/admin/gateways", label: "Payment gateways", icon: glyph.wallet },
     { to: "/dashboard", label: "Open shop", icon: glyph.store },
   ];
   const main = admin ? adminNav : userNav;

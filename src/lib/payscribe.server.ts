@@ -415,6 +415,15 @@ async function payscribePost(path: string, body: unknown) {
   return { ok: result.ok, http: result.http, body: result.body, raw: result.raw };
 }
 
+/** Reads a Payscribe transaction and does not credit a wallet. */
+export async function inspectPayscribePayment(reference: string) {
+  const clean = String(reference || "").trim();
+  if (!clean) return "missing";
+  const got = await payscribeGet(`requery?trans_id=${encodeURIComponent(clean)}`);
+  if (!got.ok) return "unavailable";
+  return readPayscribeVerification(got.http, got.body).state;
+}
+
 export async function verifyAndSettlePayscribe(reference: string) {
   const clean = String(reference || "").trim();
   if (!isPayscribeReference(clean)) return settlePayscribeDeposit(clean, null, "mismatch");
@@ -786,17 +795,17 @@ function maskAccount(account: string) {
 export async function listPayscribePayments(query: string, filter: string) {
   const sql = await getSql();
   const deposits = await sql.query<{
-    reference: string; user_id: string; credit: number; charge: number; status: string;
+    reference: string; user_id: string; credit: number; charge: number; status: string; currency: string;
     transfer_account: string; transfer_bank: string; transfer_amount: number; gateway_tx_id: string;
     gateway_status: string; payment_type: string; detail: string; verify_attempts: number;
-    last_verify_at: string | null; last_recover_at: string | null; updated_at: string | null;
+    last_verify_at: string | null; last_recover_at: string | null; paid_at: string | null; updated_at: string | null; created_at: string | null;
   }>(
-    `select reference, user_id, credit, charge, status,
+    `select reference, user_id, credit, charge, status, coalesce(currency,'NGN') as currency,
             coalesce(transfer_account,'') as transfer_account, coalesce(transfer_bank,'') as transfer_bank,
             coalesce(transfer_amount,0) as transfer_amount, coalesce(gateway_tx_id,'') as gateway_tx_id,
             coalesce(gateway_status,'') as gateway_status, coalesce(payment_type,'') as payment_type,
             coalesce(detail,'') as detail, coalesce(verify_attempts,0) as verify_attempts,
-            last_verify_at, last_recover_at, updated_at
+            last_verify_at, last_recover_at, paid_at, updated_at, created_at
      from shop_deposits where provider = 'payscribe' order by updated_at desc limit 200`,
   );
   const [accounts, hooks, audits, balances, ledgerSums] = await Promise.all([
@@ -829,6 +838,7 @@ export async function listPayscribePayments(query: string, filter: string) {
       customerName: person?.name || "",
       credit: Number(row.credit) || 0,
       charge: Number(row.charge) || 0,
+      currency: row.currency || "NGN",
       transferAmount: Number(row.transfer_amount) || Number(row.charge) || 0,
       status: row.status,
       label: shown.label,
@@ -843,8 +853,9 @@ export async function listPayscribePayments(query: string, filter: string) {
       verifyAttempts: Number(row.verify_attempts) || 0,
       lastVerifyAt: row.last_verify_at ? new Date(row.last_verify_at).toISOString() : "",
       lastRecoverAt: row.last_recover_at ? new Date(row.last_recover_at).toISOString() : "",
-      paidAt: "",
+      paidAt: row.paid_at ? new Date(row.paid_at).toISOString() : "",
       updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : "",
+      createdAt: row.created_at ? new Date(row.created_at).toISOString() : "",
       webhookStatus: hook?.status || "",
       webhookAt: hook?.created_at ? new Date(hook.created_at).toISOString() : "",
       recovery: audit ? `${audit.action} · ${new Date(audit.created_at).toISOString()}` : "",

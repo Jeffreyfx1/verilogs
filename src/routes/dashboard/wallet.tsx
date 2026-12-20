@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { Button, Field, inputClass } from "@/components/ui";
 import { naira, when } from "@/lib/money";
 import { topupQuote } from "@/lib/catalog";
-import { beginPayscribeTransfer, cancelFlutterwaveTransfer, cancelPayscribeTransfer, confirmFlutterwave, confirmPaystack, confirmPayscribe, hostStatus, openFlutterwaveTransfer, openPayscribeTransfer, pullShop, purchasePreview } from "@/lib/shop-fns";
+import { beginDeposit, cancelFlutterwaveTransfer, cancelPayscribeTransfer, confirmFlutterwave, confirmPaystack, confirmPayscribe, hostStatus, myDeposits, openFlutterwaveTransfer, openPayscribeTransfer, pullShop, purchasePreview } from "@/lib/shop-fns";
 import { useStore, useUser } from "@/lib/store";
 import { trackCheckout, trackWalletDeposit } from "@/lib/tiktok-client";
 
@@ -28,15 +28,12 @@ type TransferView = {
   expiresAt: string;
   expiresMs: number | null;
   note: string;
+  url?: string;
+  providerLabel?: string;
+  method?: "transfer" | "redirect";
   phase: "awaiting" | "processing" | "successful" | "failed" | "expired" | "cancelled";
   label: string;
 };
-
-function customerTopupLabel(note: string) {
-  if (/^(Paystack|Flutterwave|Payscribe) ·/i.test(note) || /wallet top up/i.test(note)) return "Wallet top up";
-  if (/admin|reconcil|webhook|secret|ledger/i.test(note)) return "Wallet top up";
-  return note;
-}
 
 function Countdown({ expiresMs }: { expiresMs: number | null }) {
   const [now, setNow] = useState(Date.now());
@@ -54,19 +51,20 @@ function Countdown({ expiresMs }: { expiresMs: number | null }) {
 
 function WalletPage() {
   const user = useUser();
-  const allTxns = useStore((s) => s.txns);
-  const session = useStore((s) => s.sessionUserId);
   const settings = useStore((s) => s.settings);
   const adopt = useStore((s) => s.adopt);
   const buy = useStore((s) => s.buy);
   const nav = useNavigate();
-  const txns = useMemo(() => allTxns.filter((t) => t.userId === session && t.kind === "topup"), [allTxns, session]);
   const [amount, setAmount] = useState(5000);
   const [custom, setCustom] = useState("");
   const [item, setItem] = useState("");
   const [productId, setProductId] = useState("");
   const [preview, setPreview] = useState<Awaited<ReturnType<typeof purchasePreview>> | null>(null);
   const [gatewayReady, setGatewayReady] = useState<boolean | null>(null);
+  const [providerName, setProviderName] = useState("Payment");
+  const [deposits, setDeposits] = useState<Awaited<ReturnType<typeof myDeposits>>["deposits"]>([]);
+  const [providerFilter, setProviderFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("all");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [transfer, setTransfer] = useState<TransferView | null>(null);
@@ -134,7 +132,11 @@ function WalletPage() {
       setItem(label);
     }
     setProductId(id);
-    hostStatus().then((s) => setGatewayReady(s.funding)).catch(() => setGatewayReady(false));
+    hostStatus().then((s) => {
+      setGatewayReady(s.funding);
+      setProviderName(s.provider === "paystack" ? "Paystack" : s.provider === "flutterwave" ? "Flutterwave" : s.provider === "payscribe" ? "Payscribe" : "Payment");
+    }).catch(() => setGatewayReady(false));
+    myDeposits().then((res) => setDeposits(res.deposits)).catch(() => setDeposits([]));
     if (id) {
       purchasePreview({ data: { productId: id } })
         .then((res) => setPreview(res))
@@ -227,9 +229,13 @@ function WalletPage() {
   const continueToPayment = async () => {
     setBusy(true);
     try {
-      const res = await beginPayscribeTransfer({ data: { amount: value, productId } });
-      if (res.error || !res.account) {
+      const res = await beginDeposit({ data: { amount: value, productId } });
+      if (res.error || (res.method !== "redirect" && !res.account)) {
         toast.error(res.error || FUNDING_UNAVAILABLE);
+        return;
+      }
+      if (res.method === "redirect" && res.url) {
+        setTransfer({ ...res, phase: "awaiting", label: res.label || `Continue on ${res.providerLabel || "the provider"}` });
         return;
       }
       window.sessionStorage.setItem(PAYSCRIBE_KEY, res.reference);
@@ -346,11 +352,24 @@ function WalletPage() {
     <div className="grid gap-4 lg:grid-cols-2">
       <section className="rounded-card border border-line bg-card p-5 shadow-card">
         <h1 className="text-2xl font-extrabold">{item ? "Pay for this number" : "Fund wallet"}</h1>
-        <p className="mt-1 text-sm text-muted">Balance {naira(user.balance)}. Choose an amount, then transfer that exact amount to the temporary account shown here. Your wallet is credited only after the payment is confirmed.</p>
+        <p className="mt-1 text-sm text-muted">Balance {naira(user.balance)}. Choose an amount and continue. Your wallet is credited only after the payment is confirmed.</p>
+        <p className="mt-2 text-sm font-semibold">Paying with {providerName}.</p>
         {notice ? <p className="mt-3 rounded-xl border border-line bg-paper px-3 py-2 text-sm">{notice}</p> : null}
-        {shown && shown.account ? (
+        {shown && shown.url && !shown.account ? (
           <div className="mt-4 rounded-xl border border-line bg-paper p-4">
-            <p className="text-xs font-semibold uppercase tracking-wide text-muted">VeriLogs transfer</p>
+            <p className="text-xs font-semibold uppercase tracking-wide text-muted">{shown.providerLabel || providerName}</p>
+            <p className="mt-2 text-sm font-semibold">{shown.label}</p>
+            <p className="mt-3 text-sm text-muted">Amount</p>
+            <p className="text-3xl font-extrabold tracking-tight">{naira(shown.charge || quote.pay)}</p>
+            <p className="mt-1 text-xs text-muted">Wallet receives {naira(shown.credit || quote.credit)}.</p>
+            <p className="mt-3 text-sm text-muted">Payment reference</p>
+            <p className="break-all font-mono text-sm">{shown.reference}</p>
+            <p className="mt-3 text-sm text-muted">This payment continues on {shown.providerLabel || providerName}. VeriLogs does not collect card numbers and does not credit the wallet until the payment is verified.</p>
+            <a className="mt-4 inline-flex min-h-11 w-full items-center justify-center rounded-xl bg-primary px-4 font-semibold text-white" href={shown.url}>Continue on {shown.providerLabel || providerName}</a>
+          </div>
+        ) : shown && shown.account ? (
+          <div className="mt-4 rounded-xl border border-line bg-paper p-4">
+            <p className="text-xs font-semibold uppercase tracking-wide text-muted">{shown.providerLabel || providerName} transfer</p>
             <p className="mt-2 text-sm font-semibold">{shown.label}</p>
             <p className="mt-3 text-sm text-muted">Amount to transfer</p>
             <p className="text-3xl font-extrabold tracking-tight">{naira(shown.transferAmount || shown.charge)}</p>
@@ -390,23 +409,39 @@ function WalletPage() {
             </div>
             {quote.fee > 0 ? <p className="mt-2 text-sm text-muted">Wallet receives {naira(quote.credit)}. You transfer {naira(quote.pay)}.</p> : null}
             <Button className="mt-4 min-h-11 w-full" busy={busy} disabled={gatewayReady !== true} onClick={() => void continueToPayment()}>
-              {busy ? "Preparing account…" : "Continue to payment"}
+              {busy ? "Preparing payment…" : "Continue to payment"}
             </Button>
-            <p className="mt-2 text-sm text-muted">The account stays on this page. Transfer the exact amount before the timer ends. Card numbers are not entered on VeriLogs.</p>
+            <p className="mt-2 text-sm text-muted">{providerName === "Paystack" ? "Paystack opens its own secure page. Card numbers are not entered on VeriLogs." : "The account stays on this page. Transfer the exact amount before the timer ends. Card numbers are not entered on VeriLogs."}</p>
             {gatewayReady === false ? <p className="mt-3 text-sm text-muted">{FUNDING_UNAVAILABLE}</p> : null}
           </>
         )}
       </section>
       <section className="rounded-card border border-line bg-card p-5 shadow-card">
-        <h2 className="font-bold">Top up history</h2>
+        <h2 className="font-bold">Wallet deposits</h2>
+        <div className="mt-3 flex flex-wrap gap-2">
+          {["all", "paystack", "flutterwave", "payscribe"].map((id) => (
+            <button key={id} type="button" className={`min-h-10 rounded-full border px-3 text-sm ${providerFilter === id ? "border-primary bg-paper text-primary" : "border-line"}`} onClick={() => setProviderFilter(id)}>{id === "all" ? "All providers" : id[0].toUpperCase() + id.slice(1)}</button>
+          ))}
+        </div>
+        <div className="mt-2 flex flex-wrap gap-2">
+          {["all", "Successful", "Pending", "Failed", "Cancelled", "Expired"].map((id) => (
+            <button key={id} type="button" className={`min-h-10 rounded-full border px-3 text-sm ${statusFilter === id ? "border-primary bg-paper text-primary" : "border-line"}`} onClick={() => setStatusFilter(id)}>{id === "all" ? "All statuses" : id}</button>
+          ))}
+        </div>
         <div className="scroll-pane mt-3 divide-y divide-line">
-          {txns.map((t) => (
-            <div key={t.id} className="flex justify-between py-2 text-sm">
-              <span>{when(t.createdAt)}<br /><span className="text-xs text-muted">{customerTopupLabel(t.note)}</span></span>
-              <span className="font-semibold text-ok">{naira(t.amount)}</span>
+          {deposits.filter((row) => (providerFilter === "all" || row.provider === providerFilter) && (statusFilter === "all" || row.status === statusFilter)).map((row) => (
+            <div key={row.reference} className="py-3 text-sm">
+              <div className="flex items-start justify-between gap-3">
+                <span className="font-semibold">{row.label}</span>
+                <span className="font-semibold">{naira(row.credit)} {row.currency}</span>
+              </div>
+              <p className="mt-1 text-xs text-muted">{row.status} · {row.creditStatus}</p>
+              <p className="mt-1 break-all font-mono text-xs text-muted">{row.reference}</p>
+              {row.providerReference && row.providerReference !== row.reference ? <p className="break-all font-mono text-xs text-muted">{row.providerReference}</p> : null}
+              <p className="text-xs text-muted">{when(row.createdAt)}</p>
             </div>
           ))}
-          {!txns.length ? <p className="py-6 text-sm text-muted">No top ups yet.</p> : null}
+          {!deposits.length ? <p className="py-6 text-sm text-muted">No wallet deposits yet.</p> : null}
         </div>
       </section>
     </div>

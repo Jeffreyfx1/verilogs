@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { getSql } from "@/lib/db";
-import { customerCounts, depositExceptionSummary, listDeposits, logDepositAction, recordDepositIntent, recoverUncreditedDeposits, searchCustomerDirectory, settlePaystackDeposit, type VerifiedPaystack } from "@/lib/paystack-deposit.server";
+import { customerCounts, depositExceptionSummary, initializePaystackCheckout, listDeposits, logDepositAction, recordDepositIntent, recoverUncreditedDeposits, searchCustomerDirectory, settlePaystackDeposit, type VerifiedPaystack } from "@/lib/paystack-deposit.server";
 import { creditBalance } from "@/lib/shop-wallet.server";
 
 function verified(patch: Partial<VerifiedPaystack> & Pick<VerifiedPaystack, "reference" | "metadataUserId" | "email">): VerifiedPaystack {
@@ -235,4 +235,41 @@ test("a Paystack verify that cannot be reached is recorded and is not credited",
   assert.equal(Boolean(row[0]?.last_recover_at), true);
   const balance = await sql.query<{ balance: number }>("select balance from shop_balances where user_id = 'usr_retry'");
   assert.equal(balance.length, 0);
+});
+
+test("mocked Paystack initialization stores a pending deposit and rejects a non-Paystack URL", async () => {
+  const previous = process.env.PAYSTACK_SECRET_KEY;
+  process.env.PAYSTACK_SECRET_KEY = "sk_test_mock";
+  const original = globalThis.fetch;
+  try {
+    globalThis.fetch = async (input, init) => {
+      assert.equal(String(input), "https://api.paystack.co/transaction/initialize");
+      const body = JSON.parse(String(init?.body));
+      assert.equal(body.currency, "NGN");
+      assert.equal(body.amount, 200000);
+      assert.match(body.reference, /^vl_[a-f0-9]{24}$/);
+      assert.equal(body.callback_url, "https://veri-logs.com/dashboard/wallet");
+      return new Response(JSON.stringify({ status: true, data: { authorization_url: "https://checkout.paystack.com/mock" } }), { status: 200 });
+    };
+    const opened = await initializePaystackCheckout({ userId: "usr_ps_init", email: "init@example.com", credit: 2000, charge: 2000, productId: "" });
+    assert.equal(opened.error, "");
+    assert.equal(opened.url, "https://checkout.paystack.com/mock");
+    const sql = await getSql();
+    const row = await sql.query<{ status: string; provider: string }>("select status, coalesce(provider,'paystack') as provider from shop_deposits where reference = $1", [opened.reference]);
+    assert.equal(row[0]?.status, "awaiting");
+    assert.equal(row[0]?.provider, "paystack");
+    const ledger = await sql.query<{ ref: string }>("select ref from shop_ledger where ref = $1", [`paystack:${opened.reference}`]);
+    assert.equal(ledger.length, 0);
+    globalThis.fetch = async () => new Response(JSON.stringify({ status: true, data: { authorization_url: "https://evil.example/pay" } }), { status: 200 });
+    const rejected = await initializePaystackCheckout({ userId: "usr_ps_init", email: "init@example.com", credit: 2000, charge: 2000, productId: "" });
+    assert.equal(rejected.url, "");
+    assert.match(rejected.error, /temporarily unavailable/);
+    const failed = await sql.query<{ status: string }>("select status from shop_deposits where reference = $1", [rejected.reference]);
+    assert.equal(failed[0]?.status, "failed");
+    assert.equal((await sql.query<{ ref: string }>("select ref from shop_ledger where ref = $1", [`paystack:${rejected.reference}`])).length, 0);
+  } finally {
+    globalThis.fetch = original;
+    if (previous === undefined) delete process.env.PAYSTACK_SECRET_KEY;
+    else process.env.PAYSTACK_SECRET_KEY = previous;
+  }
 });

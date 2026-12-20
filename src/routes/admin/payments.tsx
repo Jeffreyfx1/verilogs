@@ -3,128 +3,115 @@ import { createFileRoute } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { Button, inputClass } from "@/components/ui";
 import { naira, when } from "@/lib/money";
+import { reconcileNotice } from "@/lib/payment-gateway";
 import { paymentDesk, reconcileDeposit } from "@/lib/shop-fns";
 
 export const Route = createFileRoute("/admin/payments")({ component: PaymentsPage });
 
-type Desk = Awaited<ReturnType<typeof paymentDesk>>;
-type Row = Desk["rows"][number];
+type ProviderId = "paystack" | "flutterwave" | "payscribe";
+type Row = {
+  reference: string;
+  email?: string;
+  customerName?: string;
+  credit?: number;
+  charge?: number;
+  currency?: string;
+  status?: string;
+  gatewayStatus?: string;
+  gatewayTxId?: string;
+  gatewayRef?: string;
+  detail?: string;
+  paidAt?: string;
+  updatedAt?: string;
+  createdAt?: string;
+  provider?: string;
+};
 
-const FILTERS = [
-  ["all", "All"],
-  ["pending", "Pending"],
-  ["successful", "Successful"],
-  ["failed", "Failed"],
-  ["uncredited", "Uncredited"],
-  ["recovered", "Recovered"],
-  ["webhook", "Webhook rejected"],
-] as const;
+const PROVIDERS: { id: ProviderId; title: string; placeholder: string }[] = [
+  { id: "paystack", title: "Paystack reconciliation", placeholder: "Paystack reference" },
+  { id: "flutterwave", title: "Flutterwave reconciliation", placeholder: "Flutterwave reference" },
+  { id: "payscribe", title: "Payscribe reconciliation", placeholder: "Payscribe reference" },
+];
 
-function PaymentsPage() {
+function Section({ provider, title, placeholder }: { provider: ProviderId; title: string; placeholder: string }) {
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<(typeof FILTERS)[number][0]>("all");
-  const [desk, setDesk] = useState<Desk | null>(null);
+  const [manual, setManual] = useState("");
+  const [rows, setRows] = useState<Row[]>([]);
   const [busy, setBusy] = useState("");
 
-  const load = (nextQuery = query, nextFilter = filter) => {
-    paymentDesk({ data: { query: nextQuery, filter: nextFilter } })
+  const load = (next = query) => {
+    paymentDesk({ data: { query: next, filter: "all", provider } })
       .then((res) => {
         if (res.error) toast.error(res.error);
-        setDesk(res);
+        setRows((res.rows || []) as Row[]);
       })
-      .catch(() => toast.error("Could not load payments."));
+      .catch(() => toast.error(`Could not load ${title}.`));
   };
 
-  useEffect(() => { load("", "all"); }, []);
+  useEffect(() => { load(""); }, []);
 
   const verify = (reference: string) => {
-    setBusy(reference);
-    reconcileDeposit({ data: { reference, mode: "check", reason: "" } })
+    const clean = reference.trim();
+    if (!clean) return;
+    setBusy(clean);
+    reconcileDeposit({ data: { reference: clean, mode: "check", reason: "", provider } })
       .then((res) => {
-        if (res.error) toast.error(res.error);
-        else toast.success(res.status ? `${desk?.rows.find((item) => item.reference === reference)?.provider || "Provider"} status: ${res.status}` : "Checked with the payment provider");
+        const notice = reconcileNotice({ error: res.error, status: res.status, message: "message" in res ? String(res.message || "") : "" });
+        if (notice.tone === "success") toast.success(notice.text);
+        else if (notice.tone === "error") toast.error(notice.text);
+        else toast.message(notice.text);
         load();
       })
       .catch(() => toast.error("Could not verify that payment."))
       .finally(() => setBusy(""));
   };
 
-  const counts = desk?.counts;
   return (
-    <div className="space-y-4">
-      <div>
-        <h1 className="text-2xl font-extrabold">Payment verification and recovery</h1>
-        <p className="mt-1 max-w-2xl text-sm text-muted">Verify a Payscribe or earlier Flutterwave payment against the original VeriLogs deposit. A wallet is credited only when the provider confirms the same reference, customer, amount and naira currency. An unknown reference is not credited. Payscribe payments cannot be marked paid by hand.</p>
-      </div>
-      <div className="grid gap-2 sm:grid-cols-3 lg:grid-cols-6">
-        <Stat label="Pending" value={counts?.pending ?? 0} />
-        <Stat label="Uncredited" value={counts?.uncredited ?? 0} />
-        <Stat label="Failed checks" value={counts?.failed ?? 0} />
-        <Stat label="Rejected webhooks" value={counts?.rejectedWebhooks ?? 0} />
-        <Stat label="Duplicate events" value={counts?.duplicateEvents ?? 0} />
-        <Stat label="Ledger mismatches" value={counts?.ledgerMismatches ?? 0} />
-      </div>
-      <form className="flex flex-col gap-2 sm:flex-row" onSubmit={(event) => { event.preventDefault(); load(); }}>
-        <input className={inputClass} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Reference, transaction ID, email or customer ID" />
-        <Button type="submit">Search</Button>
+    <section className="space-y-3 rounded-card border border-line bg-card p-4 shadow-card">
+      <h2 className="text-xl font-extrabold">{title}</h2>
+      <p className="text-sm text-muted">Only {title.split(" ")[0]} deposits are listed here. Verification uses that provider's own records. A missing VeriLogs deposit is not credited.</p>
+      <form className="flex flex-col gap-2 sm:flex-row" onSubmit={(event) => { event.preventDefault(); verify(manual); }}>
+        <input className={inputClass} value={manual} onChange={(event) => setManual(event.target.value)} placeholder={placeholder} />
+        <Button type="submit" busy={busy === manual.trim()}>Verify payment</Button>
       </form>
-      <div className="flex flex-wrap gap-2">
-        {FILTERS.map(([id, label]) => (
-          <button key={id} type="button" className={`min-h-10 rounded-full border px-3 text-sm ${filter === id ? "border-primary bg-paper text-primary" : "border-line"}`} onClick={() => { setFilter(id); load(query, id); }}>{label}</button>
-        ))}
-      </div>
+      <form className="flex flex-col gap-2 sm:flex-row" onSubmit={(event) => { event.preventDefault(); load(); }}>
+        <input className={inputClass} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search reference, email or name" />
+        <Button type="submit" tone="soft">Search</Button>
+      </form>
       <div className="space-y-3">
-        {(desk?.rows || []).map((row) => (
-          <article key={row.reference} className="rounded-card border border-line bg-card p-4 shadow-card">
+        {rows.map((row) => (
+          <article key={row.reference} className="rounded-xl border border-line p-3">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <h2 className="font-bold">{row.customerName || "Customer"} · {row.email || row.userId}</h2>
-                <p className="text-sm text-muted">{row.label}</p>
+                <p className="font-semibold">{row.customerName || "Customer"} · {row.email || "No email"}</p>
+                <p className="mt-1 break-all font-mono text-xs">{row.reference}</p>
+                {row.gatewayTxId ? <p className="break-all font-mono text-xs text-muted">Provider id {row.gatewayTxId}</p> : null}
               </div>
-              <Button disabled={!!busy} busy={busy === row.reference} onClick={() => verify(row.reference)}>Verify payment</Button>
+              <div className="text-right">
+                <p className="font-semibold">{naira(row.credit || 0)} {row.currency || "NGN"}</p>
+                <p className="text-xs text-muted">{row.status} · {row.gatewayStatus || "not verified"}</p>
+              </div>
             </div>
-            <div className="mt-3 grid gap-1 text-sm sm:grid-cols-2">
-              <div>Amount: <span className="font-bold">{naira(row.credit)}</span> · Charge {naira(row.charge)}</div>
-              <div>Provider: <span className="font-bold">{row.provider || "Payment"}</span> · {row.paymentType || "not stored"}</div>
-              <div>Reference: <span className="break-all font-mono text-xs">{row.reference}</span></div>
-              <div>Transaction ID: <span className="font-bold">{row.gatewayTxId || "Not stored yet"}</span></div>
-              <div>Provider reference: <span className="break-all font-bold">{row.gatewayRef || "Not stored yet"}</span></div>
-              <div>Payment status: <span className="font-bold">{row.gatewayStatus || "not verified"}</span></div>
-              <div>Wallet credit: <span className="font-bold">{row.status}</span></div>
-              <div>Webhook: <span className="font-bold">{row.webhookStatus || "None"}{row.webhookAt ? ` · ${when(row.webhookAt)}` : ""}</span></div>
-              <div>Verification attempts: <span className="font-bold">{row.verifyAttempts}</span></div>
-              <div>Last verification: <span className="font-bold">{row.lastVerifyAt ? when(row.lastVerifyAt) : "None"}</span></div>
-              <div>Bank: <span className="font-bold">{row.bank || "Not a bank transfer"}</span> {row.accountHint}</div>
-              <div>Ledger: <span className="font-bold">{row.ledgerAgrees ? "Matches balance" : "Does not match balance"}</span></div>
-            </div>
+            <p className="mt-2 text-xs text-muted">Created {when(row.createdAt || row.updatedAt || "")}{row.paidAt ? ` · Verified ${when(row.paidAt)}` : ""}</p>
+            <p className="mt-1 text-xs text-muted">Wallet {row.status === "credited" ? "credited" : "not credited"}</p>
             {row.detail ? <p className="mt-2 text-sm text-muted">{row.detail}</p> : null}
-            {row.recovery ? <p className="mt-1 text-xs text-muted">Recovery: {row.recovery}</p> : null}
+            <Button className="mt-3" tone="soft" busy={busy === row.reference} onClick={() => verify(row.reference)}>Verify payment</Button>
           </article>
         ))}
-        {desk && !desk.rows.length ? <p className="text-sm text-muted">No payments match that search.</p> : null}
+        {!rows.length ? <p className="text-sm text-muted">No {title.split(" ")[0]} deposits match.</p> : null}
       </div>
-      <section className="rounded-card border border-line bg-card p-4 shadow-card">
-        <h2 className="font-bold">Webhook attempts</h2>
-        <div className="mt-3 space-y-2">
-          {(desk?.webhooks || []).map((hook) => (
-            <p key={`${hook.eventKey}-${hook.createdAt}`} className="text-sm text-muted">
-              <span className="font-semibold text-ink">{hook.status}</span> · {hook.eventKey} · {hook.createdAt ? when(hook.createdAt) : ""}
-              {hook.duplicates ? ` · duplicates ${hook.duplicates}` : ""}
-              {hook.error ? ` · ${hook.error}` : ""}
-            </p>
-          ))}
-          {desk && !desk.webhooks.length ? <p className="text-sm text-muted">No webhook attempts stored.</p> : null}
-        </div>
-      </section>
-    </div>
+    </section>
   );
 }
 
-function Stat({ label, value }: { label: string; value: number }) {
+function PaymentsPage() {
   return (
-    <article className="rounded-card border border-line bg-card p-3 shadow-card">
-      <p className="text-xs text-muted">{label}</p>
-      <p className="text-xl font-extrabold">{value}</p>
-    </article>
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-extrabold">Payment reconciliation</h1>
+        <p className="mt-1 max-w-2xl text-sm text-muted">Paystack, Flutterwave and Payscribe stay in separate lists. A payment is verified with the provider that created it, even if the active gateway later changes.</p>
+      </div>
+      {PROVIDERS.map((item) => <Section key={item.id} {...item} />)}
+    </div>
   );
 }

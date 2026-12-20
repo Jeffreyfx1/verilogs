@@ -723,3 +723,119 @@ export async function depositExceptionSummary() {
     lastRecovery: last[0] ? `${stamp(last[0].created_at)} · ${last[0].target}` : "",
   };
 }
+
+/** Confirms the secret is accepted. Does not create a payment. */
+export async function probePaystackAuth(): Promise<{ state: "ok" | "rejected" | "unreachable" | "skipped"; http: number; checkedAt: string }> {
+  const checkedAt = new Date().toISOString();
+  const secret = String(process.env.PAYSTACK_SECRET_KEY || "").trim();
+  if (!secret) return { state: "skipped", http: 0, checkedAt };
+  try {
+    const res = await fetch("https://api.paystack.co/transaction/verify/verilogs-auth-probe", {
+      headers: { Authorization: `Bearer ${secret}`, Accept: "application/json" },
+      signal: AbortSignal.timeout(8000),
+    });
+    const body = await res.json().catch(() => null) as { message?: string } | null;
+    const message = String(body?.message || "");
+    if (res.status === 401 || res.status === 403 || /invalid key|unauthorized/i.test(message)) return { state: "rejected", http: res.status, checkedAt };
+    if (res.status === 200 || res.status === 400 || res.status === 404) return { state: "ok", http: res.status, checkedAt };
+    return { state: "unreachable", http: res.status, checkedAt };
+  } catch {
+    return { state: "unreachable", http: 0, checkedAt };
+  }
+}
+
+/** Opens Paystack hosted checkout. Card numbers are never accepted here. */
+export async function initializePaystackCheckout(input: { userId: string; email: string; credit: number; charge: number; productId: string }) {
+  const secret = String(process.env.PAYSTACK_SECRET_KEY || "").trim();
+  const credit = Math.round(input.credit);
+  const charge = Math.round(input.charge);
+  const email = String(input.email || "").trim().toLowerCase();
+  const failed = (error: string, reference = "") => ({ error, url: "", reference, credit, charge });
+  if (!secret) return failed("Wallet funding is temporarily unavailable. Please try again later.");
+  if (!input.userId || !email || credit < 100 || credit > 500000 || charge < credit || charge > 2000000) {
+    return failed(credit < 100 || credit > 500000 ? "Amount must be between ₦100 and ₦500,000." : "Wallet funding is temporarily unavailable. Please try again later.");
+  }
+  const reference = "vl_" + crypto.randomUUID().replace(/-/g, "").slice(0, 24);
+  await recordDepositIntent({ reference, userId: input.userId, credit, charge, productId: input.productId });
+  const origin = String(process.env.APP_URL || "https://veri-logs.com").replace(/\/$/, "");
+  let res: Response;
+  try {
+    res = await fetch("https://api.paystack.co/transaction/initialize", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${secret}`, "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({
+        email,
+        amount: charge * 100,
+        currency: "NGN",
+        reference,
+        callback_url: `${origin}/dashboard/wallet`,
+        metadata: { user_id: input.userId, credit, product_id: input.productId || "" },
+      }),
+      signal: AbortSignal.timeout(20000),
+    });
+  } catch {
+    await markDepositFailed(reference, "Paystack did not answer. The wallet was not charged.");
+    return failed("Wallet funding is temporarily unavailable. Please try again later.", reference);
+  }
+  const body = await res.json().catch(() => null) as { status?: boolean; message?: string; data?: { authorization_url?: string } } | null;
+  const { paystackCheckoutUrl } = await import("@/lib/payment-gateway");
+  const url = body?.status ? paystackCheckoutUrl(String(body.data?.authorization_url || "")) : "";
+  if (!res.ok || !url) {
+    const note = String(body?.message || "").replace(/[\r\n]/g, " ").slice(0, 160);
+    await markDepositFailed(reference, note ? `Paystack did not open checkout. HTTP ${res.status}. ${note}` : `Paystack did not open checkout. HTTP ${res.status}.`);
+    return failed("Wallet funding is temporarily unavailable. Please try again later.", reference);
+  }
+  return { error: "", url, reference, credit, charge };
+}
+
+export async function listPaystackPayments(query: string, filter: string) {
+  const sql = await getSql();
+  const deposits = await sql.query<{
+    reference: string; user_id: string; credit: number; charge: number; status: string; currency: string;
+    gateway_tx_id: string; gateway_status: string; paystack_status: string; detail: string; paid_at: string | null; updated_at: string | null; created_at: string | null;
+  }>(
+    `select reference, user_id, credit, charge, status, coalesce(currency,'NGN') as currency,
+            coalesce(gateway_tx_id,'') as gateway_tx_id, coalesce(gateway_status,'') as gateway_status,
+            coalesce(paystack_status,'') as paystack_status, coalesce(detail,'') as detail,
+            paid_at::text, updated_at::text, created_at::text
+     from shop_deposits where provider = 'paystack' order by updated_at desc limit 200`,
+  );
+  const accounts = await sql.query<{ id: string; name: string; email: string }>(
+    `select person->>'id' as id, coalesce(person->>'name','') as name, coalesce(person->>'email','') as email
+     from shop_state, jsonb_array_elements(coalesce(doc::jsonb->'users','[]'::jsonb)) person where id = 'main'`,
+  ).catch(() => []);
+  const people = new Map(accounts.map((row) => [row.id, row]));
+  const needle = query.trim().toLowerCase();
+  const rows = deposits.map((row) => {
+    const person = people.get(row.user_id);
+    return {
+      reference: row.reference,
+      email: person?.email || "",
+      customerName: person?.name || "",
+      credit: Number(row.credit) || 0,
+      charge: Number(row.charge) || 0,
+      currency: row.currency || "NGN",
+      status: row.status,
+      gatewayStatus: row.paystack_status || row.gateway_status || "",
+      gatewayTxId: row.gateway_tx_id || "",
+      gatewayRef: row.reference,
+      provider: "Paystack",
+      detail: String(row.detail || "").slice(0, 180),
+      paidAt: row.paid_at ? new Date(row.paid_at).toISOString() : "",
+      updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : "",
+      createdAt: row.created_at ? new Date(row.created_at).toISOString() : "",
+    };
+  });
+  const matched = needle
+    ? rows.filter((row) => [row.reference, row.gatewayTxId, row.email, row.customerName].some((value) => value.toLowerCase().includes(needle)))
+    : rows;
+  const filtered = matched.filter((row) => {
+    if (filter === "successful") return row.status === "credited";
+    if (filter === "pending") return row.status === "awaiting" || row.status === "pending_credit";
+    if (filter === "failed") return row.status === "failed" || row.status === "needs_reconciliation";
+    if (filter === "uncredited") return row.gatewayStatus === "success" && row.status !== "credited";
+    return true;
+  });
+  return { rows: filtered };
+}
+

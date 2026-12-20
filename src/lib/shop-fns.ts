@@ -87,6 +87,52 @@ export const adminHostStatus = createServerFn({ method: "GET" }).handler(async (
   return adminIntegrationStatus();
 });
 
+export const beginDeposit = createServerFn({ method: "POST" })
+  .validator((input: { amount: number; productId?: string }) => ({ amount: Number(input?.amount), productId: String(input?.productId || "") }))
+  .handler(async ({ data }) => {
+    const { startDeposit } = await core();
+    return startDeposit(data.amount, data.productId);
+  });
+
+export const myDeposits = createServerFn({ method: "GET" }).handler(async () => {
+  const { listMyDeposits } = await core();
+  return { deposits: await listMyDeposits() };
+});
+
+export const gatewayDesk = createServerFn({ method: "GET" }).handler(async () => {
+  const { adminContext } = await core();
+  const admin = await adminContext();
+  if (!admin) return { error: "Only an admin can view payment gateways.", active: "payscribe" as const, cards: [] as Awaited<ReturnType<typeof import("@/lib/payment-gateway.server").gatewayCards>>["cards"] };
+  const { gatewayCards } = await import("@/lib/payment-gateway.server");
+  return { error: "", ...(await gatewayCards()) };
+});
+
+export const setGateway = createServerFn({ method: "POST" })
+  .validator((input: { provider?: string }) => ({ provider: String(input?.provider || "") }))
+  .handler(async ({ data }) => {
+    const { adminContext } = await core();
+    const admin = await adminContext();
+    if (!admin) return { error: "Only an admin can change the payment gateway.", provider: "" };
+    const { isDepositProvider } = await import("@/lib/payment-gateway");
+    if (!isDepositProvider(data.provider)) return { error: "Choose Paystack, Flutterwave, or Payscribe.", provider: "" };
+    const { saveActiveDepositProvider } = await import("@/lib/payment-gateway.server");
+    await saveActiveDepositProvider(data.provider, admin.userId);
+    return { error: "", provider: data.provider };
+  });
+
+export const testGateway = createServerFn({ method: "POST" })
+  .validator((input: { provider?: string }) => ({ provider: String(input?.provider || "") }))
+  .handler(async ({ data }) => {
+    const { adminContext } = await core();
+    const admin = await adminContext();
+    if (!admin) return { error: "Only an admin can test a payment gateway.", state: "", http: 0 };
+    const { isDepositProvider } = await import("@/lib/payment-gateway");
+    if (!isDepositProvider(data.provider)) return { error: "Choose Paystack, Flutterwave, or Payscribe.", state: "", http: 0 };
+    const { testDepositProvider } = await import("@/lib/payment-gateway.server");
+    const probe = await testDepositProvider(data.provider);
+    return { error: "", state: probe.state, http: probe.http };
+  });
+
 export const beginPayscribe = createServerFn({ method: "POST" })
   .validator((input: { amount: number; productId?: string }) => ({ amount: Number(input?.amount), productId: String(input?.productId || "") }))
   .handler(async ({ data }) => {
@@ -155,38 +201,32 @@ export const cancelFlutterwaveTransfer = createServerFn({ method: "POST" })
   });
 
 export const paymentDesk = createServerFn({ method: "POST" })
-  .validator((input: { query?: string; filter?: string }) => {
+  .validator((input: { query?: string; filter?: string; provider?: string }) => {
     const filter = String(input?.filter || "all");
+    const provider = String(input?.provider || "payscribe");
     return {
       query: String(input?.query || "").slice(0, 80),
       filter: ["all", "successful", "pending", "failed", "uncredited", "recovered", "webhook"].includes(filter) ? filter : "all",
+      provider: provider === "paystack" || provider === "flutterwave" || provider === "payscribe" ? provider : "payscribe",
     };
   })
   .handler(async ({ data }) => {
     const { adminContext } = await core();
     const admin = await adminContext();
-    const empty = { counts: { pending: 0, uncredited: 0, failed: 0, rejectedWebhooks: 0, duplicateEvents: 0, ledgerMismatches: 0 }, rows: [] as (Awaited<ReturnType<typeof import("@/lib/flutterwave.server").listFlutterwavePayments>>["rows"][number] & { provider: string })[], webhooks: [] as Awaited<ReturnType<typeof import("@/lib/flutterwave.server").listFlutterwavePayments>>["webhooks"] };
+    const empty = { rows: [] as Record<string, unknown>[] };
     if (!admin) return { error: "Only an admin can do that.", ...empty };
-    const { listFlutterwavePayments } = await import("@/lib/flutterwave.server");
+    if (data.provider === "paystack") {
+      const { listPaystackPayments } = await import("@/lib/paystack-deposit.server");
+      return { error: null as string | null, ...(await listPaystackPayments(data.query, data.filter)) };
+    }
+    if (data.provider === "flutterwave") {
+      const { listFlutterwavePayments } = await import("@/lib/flutterwave.server");
+      const desk = await listFlutterwavePayments(data.query, data.filter);
+      return { error: null as string | null, rows: desk.rows.map((row) => ({ ...row, provider: "Flutterwave" })) };
+    }
     const { listPayscribePayments } = await import("@/lib/payscribe.server");
-    const [flutterwave, payscribe] = await Promise.all([
-      listFlutterwavePayments(data.query, data.filter),
-      listPayscribePayments(data.query, data.filter),
-    ]);
-    const count = (key: "pending" | "uncredited" | "failed" | "rejectedWebhooks" | "duplicateEvents" | "ledgerMismatches") => (flutterwave.counts[key] || 0) + (payscribe.counts[key] || 0);
-    return {
-      error: null as string | null,
-      counts: {
-        pending: count("pending"),
-        uncredited: count("uncredited"),
-        failed: count("failed"),
-        rejectedWebhooks: count("rejectedWebhooks"),
-        duplicateEvents: count("duplicateEvents"),
-        ledgerMismatches: count("ledgerMismatches"),
-      },
-      rows: [...payscribe.rows, ...flutterwave.rows.map((row) => ({ ...row, provider: "Flutterwave" }))],
-      webhooks: [...payscribe.webhooks, ...flutterwave.webhooks],
-    };
+    const desk = await listPayscribePayments(data.query, data.filter);
+    return { error: null as string | null, rows: desk.rows };
   });
 
 export const confirmFlutterwave = createServerFn({ method: "POST" })
@@ -369,14 +409,15 @@ export const depositDesk = createServerFn({ method: "GET" }).handler(async () =>
 });
 
 export const reconcileDeposit = createServerFn({ method: "POST" })
-  .validator((input: { reference?: string; mode?: string; reason?: string }) => ({
+  .validator((input: { reference?: string; mode?: string; reason?: string; provider?: string }) => ({
     reference: String(input?.reference || "").trim().slice(0, 80),
     mode: input?.mode === "credit" || input?.mode === "manual" ? input.mode : "check" as "check" | "credit" | "manual",
     reason: String(input?.reason || "").trim().slice(0, 180),
+    provider: String(input?.provider || ""),
   }))
   .handler(async ({ data }) => {
     const { adminReconcileDeposit } = await core();
-    return adminReconcileDeposit(data.reference, data.mode, data.reason);
+    return adminReconcileDeposit(data.reference, data.mode, data.reason, data.provider);
   });
 
 export const recheckDeposits = createServerFn({ method: "POST" }).handler(async () => {

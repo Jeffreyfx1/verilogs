@@ -67,6 +67,11 @@ test("live mode accepts a live secret and rejects a test secret", () => {
   assert.equal(encryption.checkoutReady, true);
   assert.equal(encryption.reason, "");
   assert.match(encryption.secretNote, /encryption key/i);
+  const alias = readFlutterwaveEnv({ FLUTTERWAVE_ENV: "sandbox", FLUTTERWAVE_SECRET_KEY: "FLWSECK_TEST-sandbox", FLUTTERWAVE_PUBLIC_KEY: "FLWPUBK_TEST-sandbox", FLUTTERWAVE_WEBHOOK_SECRET: "alias-hash" });
+  assert.equal(alias.checkoutReady, true);
+  assert.equal(alias.secretHashSet, true);
+  assert.equal(flutterwaveOutboundSecret({ FLUTTERWAVE_ENV: "sandbox", FLUTTERWAVE_SECRET_KEY: "FLWSECK_TEST-sandbox" }), "FLWSECK_TEST-sandbox");
+  assert.equal(flutterwaveBearer({ FLW_SECRET_KEY: "FLWSECK_TEST-keep", FLUTTERWAVE_SECRET_KEY: "FLWSECK_TEST-other" }), "FLWSECK_TEST-keep");
   assert.equal(customerCanFund(encryption, "ok"), true);
   assert.equal(customerCanFund(encryption, "rejected"), false);
   const unrecognized = readFlutterwaveEnv({ FLW_ENV: '"sandbox"', FLW_SECRET_KEY: "not-the-encryption-key", FLW_PUBLIC_KEY: "'also-not-a-public-key'" });
