@@ -73,7 +73,7 @@ export function toCustomerDeposit(row: {
   return {
     reference: row.reference,
     provider,
-    label: providerLabel(provider),
+    label: "Wallet Deposit",
     credit: row.credit,
     charge: row.charge,
     currency: row.currency || "NGN",

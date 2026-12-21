@@ -63,7 +63,6 @@ function WalletPage() {
   const [gatewayReady, setGatewayReady] = useState<boolean | null>(null);
   const [providerName, setProviderName] = useState("Payment");
   const [deposits, setDeposits] = useState<Awaited<ReturnType<typeof myDeposits>>["deposits"]>([]);
-  const [providerFilter, setProviderFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
@@ -386,7 +385,14 @@ function WalletPage() {
             ) : <p className="mt-3 text-sm text-muted">The account number was returned without a bank name. Transfer the exact amount to that account.</p>}
             <p className="mt-3 text-sm text-muted">Account number</p>
             <p className="break-all font-mono text-2xl font-extrabold tracking-wide">{shown.account}</p>
-            {shown.accountName ? <p className="mt-2 text-sm">Account name: <span className="font-semibold">{shown.accountName}</span></p> : null}
+            <p className="mt-3 text-sm text-muted">Account name</p>
+            <p className="break-words text-base font-semibold">{shown.accountName || (shown.reference.startsWith("fw_") ? "Flutterwave assigns the account name for this transfer." : "The account name was not included.")}</p>
+            {shown.note ? (
+              <>
+                <p className="mt-3 text-sm text-muted">Transfer note</p>
+                <p className="break-words text-base font-semibold">{shown.note}</p>
+              </>
+            ) : null}
             <p className="mt-3 text-sm text-muted">Payment reference</p>
             <p className="break-all font-mono text-sm">{shown.reference}</p>
             <div className="mt-3"><Countdown expiresMs={shown.expiresMs} /></div>
@@ -423,25 +429,19 @@ function WalletPage() {
       <section className="rounded-card border border-line bg-card p-5 shadow-card">
         <h2 className="font-bold">Wallet deposits</h2>
         <div className="mt-3 flex flex-wrap gap-2">
-          {["all", "paystack", "flutterwave", "payscribe"].map((id) => (
-            <button key={id} type="button" className={`min-h-10 rounded-full border px-3 text-sm ${providerFilter === id ? "border-primary bg-paper text-primary" : "border-line"}`} onClick={() => setProviderFilter(id)}>{id === "all" ? "All providers" : id[0].toUpperCase() + id.slice(1)}</button>
-          ))}
-        </div>
-        <div className="mt-2 flex flex-wrap gap-2">
           {["all", "Successful", "Pending", "Failed", "Cancelled", "Expired"].map((id) => (
             <button key={id} type="button" className={`min-h-10 rounded-full border px-3 text-sm ${statusFilter === id ? "border-primary bg-paper text-primary" : "border-line"}`} onClick={() => setStatusFilter(id)}>{id === "all" ? "All statuses" : id}</button>
           ))}
         </div>
         <div className="scroll-pane mt-3 divide-y divide-line">
-          {deposits.filter((row) => (providerFilter === "all" || row.provider === providerFilter) && (statusFilter === "all" || row.status === statusFilter)).map((row) => (
+          {deposits.filter((row) => statusFilter === "all" || row.status === statusFilter).map((row) => (
             <div key={row.reference} className="py-3 text-sm">
               <div className="flex items-start justify-between gap-3">
-                <span className="font-semibold">{row.label}</span>
+                <span className="font-semibold">Wallet Deposit</span>
                 <span className="font-semibold">{naira(row.credit)} {row.currency}</span>
               </div>
-              <p className="mt-1 text-xs text-muted">{row.status} · {row.creditStatus}</p>
-              <p className="mt-1 break-all font-mono text-xs text-muted">{row.reference}</p>
-              {row.providerReference && row.providerReference !== row.reference ? <p className="break-all font-mono text-xs text-muted">{row.providerReference}</p> : null}
+              <p className="mt-1 text-sm">{row.status}</p>
+              <p className="mt-1 break-all text-xs text-muted">Reference: {row.reference}</p>
               <p className="text-xs text-muted">{when(row.createdAt)}</p>
             </div>
           ))}

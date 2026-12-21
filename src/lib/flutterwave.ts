@@ -389,6 +389,14 @@ export function flutterwaveFullName(value: string) {
   return name.length >= 2 ? name : "";
 }
 
+/** v3 NGN bank transfer narration. This is not the bank-resolved account name. */
+export function flutterwaveNarration(fullName: string) {
+  const name = flutterwaveFullName(fullName);
+  if (!name) return "";
+  const suffix = " - Flutterwave";
+  return `${name.slice(0, 100 - suffix.length)}${suffix}`;
+}
+
 export type BankTransferDetails = {
   account: string;
   bank: string;

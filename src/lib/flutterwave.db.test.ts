@@ -440,6 +440,9 @@ test("mocked bank transfer stores Flutterwave's account and does not credit", as
     assert.equal(body.email, "ada@example.com");
     assert.equal(body.fullname, "Ada Lovelace");
     assert.equal(body.phone_number, "+2348031234567");
+    assert.equal(body.narration, "Ada Lovelace - Flutterwave");
+    assert.equal(body.first_name, undefined);
+    assert.equal(body.last_name, undefined);
     assert.equal(body.bank_transfer_options.expires, 3600);
     assert.match(body.tx_ref, /^fw_[a-f0-9]{16,32}$/);
     return new Response(JSON.stringify({
@@ -468,6 +471,7 @@ test("mocked bank transfer stores Flutterwave's account and does not credit", as
     assert.equal(opened.error, "");
     assert.equal(opened.account, "0067100155");
     assert.equal(opened.accountName, "");
+    assert.equal(opened.note, "Pay VeriLogs");
     assert.equal(opened.bank, "Mock Bank");
     assert.equal(opened.label, "Awaiting bank transfer");
     assert.equal(await balance("usr_bank"), 0);
@@ -490,6 +494,54 @@ test("mocked bank transfer stores Flutterwave's account and does not credit", as
     const sql = await getSql();
     const row = await sql.query<{ status: string }>("select status from shop_deposits where reference = $1", [opened.reference]);
     assert.equal(row[0]?.status, "cancelled");
+  } finally {
+    setFlutterwaveFetcher(null);
+  }
+});
+
+test("a returned Flutterwave account name is stored as returned and narration is not used as that name", async () => {
+  useSandbox();
+  await seed("usr_bank_name", "ada@example.com");
+  setFlutterwaveFetcher(async (_url, init) => {
+    const body = JSON.parse(String(init.body));
+    assert.equal(body.narration, "Ada Lovelace - Flutterwave");
+    assert.equal(body.fullname, "Ada Lovelace");
+    return new Response(JSON.stringify({
+      status: "success",
+      message: "Charge initiated",
+      meta: {
+        authorization: {
+          transfer_account: "0067100155",
+          transfer_bank: "Mock Bank",
+          account_name: "VERILOGS CHECKOUT",
+          transfer_note: body.narration,
+          transfer_amount: 2000,
+          account_expiration: "2027-12-18 12:00:00",
+          transfer_reference: "TRF-NAME",
+        },
+      },
+      data: { id: 9002, tx_ref: body.tx_ref, status: "pending" },
+    }), { status: 200 });
+  });
+  try {
+    const opened = await createFlutterwaveBankTransfer({
+      userId: "usr_bank_name", email: "ada@example.com", name: "Ada Lovelace", phone: "08031234567", credit: 2000, charge: 2000, productId: "",
+    });
+    assert.equal(opened.error, "");
+    assert.equal(opened.account, "0067100155");
+    assert.equal(opened.accountName, "VERILOGS CHECKOUT");
+    assert.equal(opened.note, "Ada Lovelace - Flutterwave");
+    assert.equal(opened.reference.startsWith("fw_"), true);
+    assert.equal(await balance("usr_bank_name"), 0);
+    const sql = await getSql();
+    const row = await sql.query<{ transfer_account_name: string; transfer_note: string; ledger: number }>(
+      `select d.transfer_account_name, d.transfer_note, (select count(*) from shop_ledger where ref = 'flutterwave:' || d.reference)::int as ledger
+       from shop_deposits d where d.reference = $1`,
+      [opened.reference],
+    );
+    assert.equal(row[0]?.transfer_account_name, "VERILOGS CHECKOUT");
+    assert.equal(row[0]?.transfer_note, "Ada Lovelace - Flutterwave");
+    assert.equal(Number(row[0]?.ledger), 0);
   } finally {
     setFlutterwaveFetcher(null);
   }

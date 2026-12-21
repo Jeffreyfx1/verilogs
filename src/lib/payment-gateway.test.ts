@@ -24,7 +24,8 @@ test("customer deposits omit admin detail", () => {
     gatewayTxId: "tx_1",
     createdAt: "2026-12-20T00:00:00.000Z",
   });
-  assert.equal(row?.label, "Payscribe");
+  assert.equal(row?.label, "Wallet Deposit");
+  assert.equal(row?.provider, "payscribe");
   assert.equal(row?.status, "Failed");
   assert.equal(row?.creditStatus, "Not credited");
   assert.equal("detail" in (row || {}), false);

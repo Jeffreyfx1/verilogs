@@ -18,6 +18,7 @@ import {
   readBankTransferCharge,
   flutterwavePhone,
   flutterwaveFullName,
+  flutterwaveNarration,
   parseFlutterwaveExpiry,
   transferCustomerStatus,
   sameNaira,
@@ -171,6 +172,10 @@ test("bank transfer details are taken only from Flutterwave fields", () => {
   assert.equal(flutterwavePhone(""), "");
   assert.equal(flutterwaveFullName(" Ada "), "Ada");
   assert.equal(flutterwaveFullName("A"), "");
+  assert.equal(flutterwaveNarration("Jephter Chibuzor"), "Jephter Chibuzor - Flutterwave");
+  assert.equal(flutterwaveNarration(" Ada Lovelace "), "Ada Lovelace - Flutterwave");
+  assert.equal(flutterwaveNarration("A"), "");
+  assert.equal(flutterwaveNarration("").includes("Flutterwave"), false);
   const parsed = readBankTransferCharge({
     status: "success",
     meta: {
