@@ -15,10 +15,11 @@ test("shop session calls keep the TanStack server cookie import", () => {
   assert.equal(pub.includes("flutterwaveReason"), false);
   assert.equal(pub.includes("FLW_SECRET"), false);
   assert.match(pub, /customerCanFundPayscribe/);
-  assert.match(pub, /provider: active/);
+  assert.equal(pub.includes("provider: active"), false);
+  assert.equal(pub.includes("provider:"), false);
+  assert.match(pub, /funding/);
   assert.equal(pub.includes("payscribeReason"), false);
   assert.equal(pub.includes("PAYSCRIBE_SECRET"), false);
-  assert.match(pub, /provider/);
   const admin = src.slice(src.indexOf("export async function adminIntegrationStatus"), src.indexOf("function packFiveSim"));
   assert.match(admin, /role !== "admin"/);
   assert.match(admin, /flutterwaveEnvMatch/);
@@ -40,7 +41,15 @@ test("shop session calls keep the TanStack server cookie import", () => {
   assert.match(wallet, /Wallet funding is temporarily unavailable/);
   assert.match(wallet, /Continue to payment/);
   assert.match(wallet, /I've made payment/);
-  assert.match(wallet, /Copy payment reference/);
+  assert.equal(wallet.includes("Copy payment reference"), false);
+  assert.equal(wallet.includes("Paying with"), false);
+  assert.equal(wallet.includes("Account name"), false);
+  assert.equal(wallet.includes("Transfer note"), false);
+  assert.equal(wallet.includes("Time left"), false);
+  assert.match(wallet, /Complete your bank transfer/);
+  assert.match(wallet, /Awaiting bank transfer/);
+  assert.match(wallet, /Copy account number/);
+  assert.match(wallet, /This payment session has expired/);
   assert.equal(wallet.includes("Pay with Payscribe"), false);
   assert.equal(wallet.includes("Generate bank account"), false);
   assert.equal(wallet.includes("PAYSCRIBE_SECRET"), false);
@@ -57,5 +66,7 @@ test("shop session calls keep the TanStack server cookie import", () => {
   const payments = readFileSync(new URL("../routes/admin/payments.tsx", import.meta.url), "utf8");
   assert.equal(payments.includes("FLW_"), false);
   assert.match(payments, /Verify payment/);
+  assert.match(payments, /Account number/);
+  assert.match(payments, /Transfer note/);
   assert.match(payments, /createFileRoute\("\/admin\/payments"\)/);
 });

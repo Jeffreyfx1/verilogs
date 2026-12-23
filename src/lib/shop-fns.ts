@@ -87,12 +87,55 @@ export const adminHostStatus = createServerFn({ method: "GET" }).handler(async (
   return adminIntegrationStatus();
 });
 
+async function asCustomerCheckout(result: {
+  error?: string;
+  url?: string;
+  account?: string;
+  bank?: string;
+  transferAmount?: number;
+  charge?: number;
+  phase?: string;
+}) {
+  const { toCustomerCheckout } = await import("@/lib/payment-gateway");
+  return toCustomerCheckout(result);
+}
+
+async function asCustomerConfirmation(result: {
+  error?: string | null;
+  message?: string | null;
+  phase?: string;
+  credited?: boolean;
+  amount?: number;
+  balance?: number;
+  bought?: boolean;
+  orderId?: string;
+  state?: unknown;
+}) {
+  const { toCustomerConfirmation } = await import("@/lib/payment-gateway");
+  return toCustomerConfirmation(result);
+}
+
 export const beginDeposit = createServerFn({ method: "POST" })
   .validator((input: { amount: number; productId?: string }) => ({ amount: Number(input?.amount), productId: String(input?.productId || "") }))
   .handler(async ({ data }) => {
     const { startDeposit } = await core();
-    return startDeposit(data.amount, data.productId);
+    return asCustomerCheckout(await startDeposit(data.amount, data.productId));
   });
+
+export const openCustomerCheckout = createServerFn({ method: "GET" }).handler(async () => {
+  const { openCustomerCheckout: open } = await core();
+  return open();
+});
+
+export const confirmCustomerCheckout = createServerFn({ method: "POST" }).handler(async () => {
+  const { confirmCustomerCheckout: confirm } = await core();
+  return confirm();
+});
+
+export const cancelCustomerCheckout = createServerFn({ method: "POST" }).handler(async () => {
+  const { cancelCustomerCheckout: cancel } = await core();
+  return cancel();
+});
 
 export const myDeposits = createServerFn({ method: "GET" }).handler(async () => {
   const { listMyDeposits } = await core();
@@ -137,28 +180,28 @@ export const beginPayscribe = createServerFn({ method: "POST" })
   .validator((input: { amount: number; productId?: string }) => ({ amount: Number(input?.amount), productId: String(input?.productId || "") }))
   .handler(async ({ data }) => {
     const { startPayscribe } = await core();
-    return startPayscribe(data.amount, data.productId);
+    return asCustomerCheckout(await startPayscribe(data.amount, data.productId));
   });
 
 export const beginPayscribeTransfer = createServerFn({ method: "POST" })
   .validator((input: { amount: number; productId?: string }) => ({ amount: Number(input?.amount), productId: String(input?.productId || "") }))
   .handler(async ({ data }) => {
     const { startPayscribeTransfer } = await core();
-    return startPayscribeTransfer(data.amount, data.productId);
+    return asCustomerCheckout(await startPayscribeTransfer(data.amount, data.productId));
   });
 
 export const openPayscribeTransfer = createServerFn({ method: "POST" })
   .validator((input: { reference?: string }) => ({ reference: String(input?.reference || "").slice(0, 80) }))
   .handler(async ({ data }) => {
     const { openPayscribeTransfer } = await core();
-    return openPayscribeTransfer(data.reference);
+    return asCustomerCheckout(await openPayscribeTransfer(data.reference));
   });
 
 export const cancelPayscribeTransfer = createServerFn({ method: "POST" })
   .validator((input: { reference?: string }) => ({ reference: String(input?.reference || "").slice(0, 80) }))
   .handler(async ({ data }) => {
     const { cancelPayscribeTransferForSession } = await core();
-    return cancelPayscribeTransferForSession(data.reference);
+    return asCustomerCheckout(await cancelPayscribeTransferForSession(data.reference));
   });
 
 export const confirmPayscribe = createServerFn({ method: "POST" })
@@ -167,37 +210,37 @@ export const confirmPayscribe = createServerFn({ method: "POST" })
     transactionId: String(input?.transactionId || "").replace(/[^\w-]/g, "").slice(0, 80),
   }))
   .handler(async ({ data }) => {
-    if (!data.reference) return { error: "Missing payment reference.", message: "Missing payment reference.", phase: "review" as const, credited: false, reference: "", amount: 0, balance: 0, currency: "NGN" as const, bought: false, orderId: "", state: null };
+    if (!data.reference) return asCustomerConfirmation({ error: "Missing payment reference.", phase: "failed" });
     const { creditPayscribe } = await core();
-    return creditPayscribe(data.reference, data.transactionId, "session");
+    return asCustomerConfirmation(await creditPayscribe(data.reference, data.transactionId, "session"));
   });
 
 export const beginFlutterwave = createServerFn({ method: "POST" })
   .validator((input: { amount: number; productId?: string }) => ({ amount: Number(input?.amount), productId: String(input?.productId || "") }))
   .handler(async ({ data }) => {
     const { startFlutterwave } = await core();
-    return startFlutterwave(data.amount, data.productId);
+    return asCustomerCheckout(await startFlutterwave(data.amount, data.productId));
   });
 
 export const beginFlutterwaveTransfer = createServerFn({ method: "POST" })
   .validator((input: { amount: number; productId?: string }) => ({ amount: Number(input?.amount), productId: String(input?.productId || "") }))
   .handler(async ({ data }) => {
     const { startFlutterwaveTransfer } = await core();
-    return startFlutterwaveTransfer(data.amount, data.productId);
+    return asCustomerCheckout(await startFlutterwaveTransfer(data.amount, data.productId));
   });
 
 export const openFlutterwaveTransfer = createServerFn({ method: "POST" })
   .validator((input: { reference?: string }) => ({ reference: String(input?.reference || "").slice(0, 80) }))
   .handler(async ({ data }) => {
     const { openFlutterwaveTransfer } = await core();
-    return openFlutterwaveTransfer(data.reference);
+    return asCustomerCheckout(await openFlutterwaveTransfer(data.reference));
   });
 
 export const cancelFlutterwaveTransfer = createServerFn({ method: "POST" })
   .validator((input: { reference?: string }) => ({ reference: String(input?.reference || "").slice(0, 80) }))
   .handler(async ({ data }) => {
     const { cancelFlutterwaveTransferForSession } = await core();
-    return cancelFlutterwaveTransferForSession(data.reference);
+    return asCustomerCheckout(await cancelFlutterwaveTransferForSession(data.reference));
   });
 
 export const paymentDesk = createServerFn({ method: "POST" })
@@ -235,16 +278,16 @@ export const confirmFlutterwave = createServerFn({ method: "POST" })
     transactionId: String(input?.transactionId || "").replace(/\D/g, "").slice(0, 20),
   }))
   .handler(async ({ data }) => {
-    if (!data.txRef) return { error: "Missing payment reference.", message: "Missing payment reference.", phase: "review" as const, credited: false, reference: "", amount: 0, balance: 0, currency: "NGN" as const, bought: false, orderId: "", state: null };
+    if (!data.txRef) return asCustomerConfirmation({ error: "Missing payment reference.", phase: "failed" });
     const { creditFlutterwave } = await core();
-    return creditFlutterwave(data.txRef, data.transactionId, "session");
+    return asCustomerConfirmation(await creditFlutterwave(data.txRef, data.transactionId, "session"));
   });
 
 export const beginPaystack = createServerFn({ method: "POST" })
   .validator((input: { amount: number; productId?: string }) => ({ amount: Number(input?.amount), productId: String(input?.productId || "") }))
   .handler(async ({ data }) => {
     const { startPaystack } = await core();
-    return startPaystack(data.amount, data.productId);
+    return asCustomerCheckout(await startPaystack(data.amount, data.productId));
   });
 
 export const purchaseResult = createServerFn({ method: "POST" })
@@ -291,9 +334,17 @@ export const purchasePreview = createServerFn({ method: "POST" })
 export const confirmPaystack = createServerFn({ method: "POST" })
   .validator((input: { reference: string }) => ({ reference: String(input?.reference || "") }))
   .handler(async ({ data }) => {
-    if (!data.reference) return { error: "Missing payment reference." as string };
+    if (!data.reference) return asCustomerConfirmation({ error: "Missing payment reference.", phase: "failed" });
     const { creditPaystack } = await core();
-    return creditPaystack(data.reference, "session");
+    const result = await creditPaystack(data.reference, "session");
+    return asCustomerConfirmation({
+      error: result.error,
+      phase: result.credited ? "credited" : result.error ? "failed" : "pending",
+      credited: result.credited === true,
+      bought: result.bought,
+      orderId: result.orderId,
+      state: result.state,
+    });
   });
 
 export const pixelClaim = createServerFn({ method: "POST" })

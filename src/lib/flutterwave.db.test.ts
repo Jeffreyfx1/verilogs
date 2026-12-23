@@ -482,8 +482,12 @@ test("mocked bank transfer stores Flutterwave's account and does not credit", as
     assert.equal(await ownedFlutterwaveDeposit(opened.reference, "usr_other"), false);
     const desk = await listFlutterwavePayments(opened.reference, "pending");
     assert.equal(desk.rows.some((item) => item.reference === opened.reference), true);
-    assert.equal(JSON.stringify(desk).includes("0067100155"), false);
-    assert.match(desk.rows.find((item) => item.reference === opened.reference)?.accountHint || "", /0155$/);
+    const found = desk.rows.find((item) => item.reference === opened.reference);
+    assert.equal(found?.account, "0067100155");
+    assert.equal(found?.bank, "Mock Bank");
+    assert.equal(found?.accountName, "");
+    assert.equal(found?.note, "Pay VeriLogs");
+    assert.match(found?.expiresAt || "", /2027-12-18/);
     const cancelled = await cancelFlutterwaveTransfer(opened.reference, "usr_bank");
     assert.equal(cancelled.label, "Payment cancelled");
     assert.equal(await balance("usr_bank"), 0);
@@ -694,7 +698,8 @@ test("successful but uncredited Flutterwave rows stay visible to recovery and th
   const row = before.rows.find((item) => item.reference === reference);
   assert.equal(row?.gatewayTxId, "55");
   assert.equal(row?.email, "ada@example.com");
-  assert.equal(JSON.stringify(before).includes("0067100155"), false);
+  assert.equal(row?.account, "0067100155");
+  assert.equal(row?.bank, "Mock Bank");
   setFlutterwaveFetcher(async (url) => {
     assert.match(url, /\/v3\/transactions\/55\/verify/);
     return new Response(JSON.stringify({

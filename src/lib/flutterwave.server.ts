@@ -857,6 +857,10 @@ export type FlutterwavePaymentRow = {
   gatewayStatus: string;
   paymentType: string;
   bank: string;
+  account: string;
+  accountName: string;
+  note: string;
+  expiresAt: string;
   accountHint: string;
   detail: string;
   verifyAttempts: number;
@@ -872,7 +876,7 @@ export type FlutterwavePaymentRow = {
   ledgerAgrees: boolean;
 };
 
-/** Admin monitoring. Account numbers are masked. Does not credit a wallet. */
+/** Admin monitoring. Includes the returned account, name, note, and expiry. Does not credit a wallet. */
 export async function listFlutterwavePayments(query: string, filter: string) {
   const sql = await getSql();
   const [deposits, accounts, hooks, audits, balances, ledgerSums] = await Promise.all([
@@ -941,8 +945,12 @@ export async function listFlutterwavePayments(query: string, filter: string) {
       gatewayStatus: row.gateway_status || "",
       paymentType: row.payment_type || "",
       bank: row.transfer_bank || "",
+      account: String(row.transfer_account || ""),
+      accountName: String(row.transfer_account_name || ""),
+      note: String(row.transfer_note || ""),
+      expiresAt: String(row.transfer_expires || ""),
       accountHint: maskAccount(row.transfer_account || ""),
-      detail: String(row.detail || "").slice(0, 180),
+      detail: String(row.detail || "").slice(0, 500),
       verifyAttempts: Number(row.verify_attempts) || 0,
       lastVerifyAt: stamp(row.last_verify_at),
       lastRecoverAt: stamp(row.last_recover_at),
@@ -957,7 +965,7 @@ export async function listFlutterwavePayments(query: string, filter: string) {
     } satisfies FlutterwavePaymentRow;
   });
   const matched = needle
-    ? rows.filter((row) => [row.reference, row.gatewayTxId, row.gatewayRef, row.email, row.userId, row.customerName].some((value) => value.toLowerCase().includes(needle)))
+    ? rows.filter((row) => [row.reference, row.gatewayTxId, row.gatewayRef, row.email, row.userId, row.customerName, row.account, row.accountName, row.note].some((value) => value.toLowerCase().includes(needle)))
     : rows;
   const filtered = matched.filter((row) => {
     if (filter === "successful") return row.status === "credited" || row.gatewayStatus === "successful";

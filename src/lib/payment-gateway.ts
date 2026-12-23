@@ -28,14 +28,12 @@ export function paystackCheckoutUrl(link: string) {
 
 export type CustomerDeposit = {
   reference: string;
-  provider: DepositProvider;
   label: string;
   credit: number;
   charge: number;
   currency: string;
   status: string;
   creditStatus: string;
-  providerReference: string;
   createdAt: string;
 };
 
@@ -72,15 +70,121 @@ export function toCustomerDeposit(row: {
   if (!provider) return null;
   return {
     reference: row.reference,
-    provider,
     label: "Wallet Deposit",
     credit: row.credit,
     charge: row.charge,
     currency: row.currency || "NGN",
     status: customerDepositStatus(row.status, row.expiresAt || ""),
     creditStatus: row.status === "credited" ? "Credited" : "Not credited",
-    providerReference: row.gatewayTxId || row.reference,
     createdAt: row.createdAt,
+  };
+}
+
+export const CHECKOUT_EXPIRED = "This payment session has expired. Please start a new deposit.";
+
+export type CustomerCheckout = {
+  error: string;
+  method: "transfer" | "redirect" | "";
+  bank: string;
+  account: string;
+  amount: number;
+  url: string;
+  phase: string;
+  label: string;
+};
+
+function customerSafeText(value: string, phase: string) {
+  const text = String(value || "").trim();
+  if (!text) return "";
+  if (phase === "expired" || /\bexpired\b/i.test(text)) return CHECKOUT_EXPIRED;
+  if (/\b(paystack|flutterwave|payscribe)\b/i.test(text)) {
+    if (phase === "credited") return "Payment confirmed.";
+    if (phase === "failed" || phase === "cancelled") return "This payment did not succeed. Your wallet was not credited.";
+    return "Wallet funding is temporarily unavailable. Please try again later.";
+  }
+  return text;
+}
+
+function checkoutLabel(method: CustomerCheckout["method"], phase: string) {
+  if (phase === "expired") return "Payment expired";
+  if (phase === "cancelled") return "Payment cancelled";
+  if (phase === "credited" || phase === "successful") return "Payment successful";
+  if (phase === "failed") return "Payment failed";
+  if (phase === "processing" || phase === "pending" || phase === "delayed" || phase === "review") return "Payment processing";
+  if (method === "redirect") return "Awaiting payment";
+  if (method === "transfer") return "Awaiting bank transfer";
+  return "";
+}
+
+/** Customer checkout. Bank name and account number only. No reference, note, or provider label. */
+export function toCustomerCheckout(input: {
+  error?: string;
+  method?: string;
+  url?: string;
+  account?: string;
+  bank?: string;
+  transferAmount?: number;
+  charge?: number;
+  phase?: string;
+}): CustomerCheckout {
+  const phase = String(input.phase || (input.error ? "failed" : "awaiting"));
+  const expired = phase === "expired";
+  const url = paystackCheckoutUrl(String(input.url || ""));
+  const account = expired ? "" : String(input.account || "").replace(/\D/g, "");
+  const bank = expired ? "" : String(input.bank || "").trim().slice(0, 80);
+  const method: CustomerCheckout["method"] = !expired && url && !account ? "redirect" : !expired && account ? "transfer" : "";
+  return {
+    error: customerSafeText(expired ? CHECKOUT_EXPIRED : String(input.error || ""), phase),
+    method,
+    bank: method === "transfer" ? bank : "",
+    account: method === "transfer" ? account : "",
+    amount: Math.max(0, Math.round(Number(input.transferAmount || input.charge || 0) || 0)),
+    url: method === "redirect" ? url : "",
+    phase,
+    label: checkoutLabel(method, phase),
+  };
+}
+
+export type CustomerConfirmation = {
+  error: string;
+  message: string;
+  phase: string;
+  credited: boolean;
+  amount: number;
+  balance: number;
+  currency: "NGN";
+  bought: boolean;
+  orderId: string;
+  state: unknown;
+};
+
+/** Customer confirmation. The stored reference stays on the server. */
+export function toCustomerConfirmation(input: {
+  error?: string | null;
+  message?: string | null;
+  phase?: string;
+  credited?: boolean;
+  amount?: number;
+  balance?: number;
+  bought?: boolean;
+  orderId?: string;
+  state?: unknown;
+}): CustomerConfirmation {
+  const rawPhase = String(input.phase || (input.credited ? "credited" : "pending"));
+  const blob = `${input.message || ""} ${input.error || ""}`;
+  const phase = rawPhase !== "credited" && input.credited !== true && (rawPhase === "expired" || /\bexpired\b/i.test(blob)) ? "expired" : rawPhase;
+  const message = customerSafeText(String(input.message || input.error || ""), phase);
+  return {
+    error: phase === "credited" ? "" : customerSafeText(String(input.error || ""), phase),
+    message,
+    phase,
+    credited: phase === "credited" || input.credited === true,
+    amount: Math.max(0, Math.round(Number(input.amount) || 0)),
+    balance: Math.round(Number(input.balance) || 0),
+    currency: "NGN",
+    bought: input.bought === true,
+    orderId: String(input.orderId || ""),
+    state: input.state ?? null,
   };
 }
 

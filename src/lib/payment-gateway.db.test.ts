@@ -19,7 +19,7 @@ test("switching the active gateway does not rewrite existing deposits or show ad
   assert.equal(stored[0]?.detail, "admin only note");
   const mine = await customerDeposits("usr_gateway");
   const row = mine.find((item) => item.reference === "vl_gateway_keep");
-  assert.equal(row?.provider, "paystack");
+  assert.equal("provider" in (row || {}), false);
   assert.equal(row?.label, "Wallet Deposit");
   assert.equal(JSON.stringify(row).includes("admin only note"), false);
   await saveActiveDepositProvider("payscribe", "admin_1");

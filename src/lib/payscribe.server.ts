@@ -829,12 +829,15 @@ export async function listPayscribePayments(query: string, filter: string) {
   const sql = await getSql();
   const deposits = await sql.query<{
     reference: string; user_id: string; credit: number; charge: number; status: string; currency: string;
-    transfer_account: string; transfer_bank: string; transfer_amount: number; gateway_tx_id: string;
+    transfer_account: string; transfer_bank: string; transfer_account_name: string; transfer_note: string; transfer_expires: string;
+    transfer_amount: number; gateway_tx_id: string;
     gateway_status: string; payment_type: string; detail: string; verify_attempts: number;
     last_verify_at: string | null; last_recover_at: string | null; paid_at: string | null; updated_at: string | null; created_at: string | null;
   }>(
     `select reference, user_id, credit, charge, status, coalesce(currency,'NGN') as currency,
             coalesce(transfer_account,'') as transfer_account, coalesce(transfer_bank,'') as transfer_bank,
+            coalesce(transfer_account_name,'') as transfer_account_name, coalesce(transfer_note,'') as transfer_note,
+            coalesce(transfer_expires,'') as transfer_expires,
             coalesce(transfer_amount,0) as transfer_amount, coalesce(gateway_tx_id,'') as gateway_tx_id,
             coalesce(gateway_status,'') as gateway_status, coalesce(payment_type,'') as payment_type,
             coalesce(detail,'') as detail, coalesce(verify_attempts,0) as verify_attempts,
@@ -881,6 +884,10 @@ export async function listPayscribePayments(query: string, filter: string) {
       paymentType: row.payment_type || "",
       provider: "Payscribe",
       bank: row.transfer_bank || "",
+      account: row.transfer_account || "",
+      accountName: row.transfer_account_name || "",
+      note: row.transfer_note || "",
+      expiresAt: row.transfer_expires || "",
       accountHint: maskAccount(row.transfer_account || ""),
       detail: String(row.detail || "").slice(0, 500),
       verifyAttempts: Number(row.verify_attempts) || 0,
@@ -896,7 +903,7 @@ export async function listPayscribePayments(query: string, filter: string) {
     };
   });
   const matched = needle
-    ? rows.filter((row) => [row.reference, row.gatewayTxId, row.email, row.userId, row.customerName].some((value) => value.toLowerCase().includes(needle)))
+    ? rows.filter((row) => [row.reference, row.gatewayTxId, row.email, row.userId, row.customerName, row.account, row.accountName, row.note].some((value) => value.toLowerCase().includes(needle)))
     : rows;
   const filtered = matched.filter((row) => {
     if (filter === "successful") return row.status === "credited" || row.gatewayStatus === "successful";

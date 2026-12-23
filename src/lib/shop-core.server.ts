@@ -2272,6 +2272,139 @@ export async function startDeposit(amount: number, productId = "") {
   return { ...opened, provider, providerLabel: providerLabel(provider), method: "transfer" as const, url: opened.url || "" };
 }
 
+type OpenBankRow = {
+  reference: string;
+  provider: string;
+  status: string;
+  charge: number;
+  credit: number;
+  transfer_account: string;
+  transfer_bank: string;
+  transfer_amount: number;
+  transfer_expires: string;
+};
+
+async function latestOpenBankDeposit(userId: string): Promise<OpenBankRow | null> {
+  if (!userId) return null;
+  const sql = await getSql();
+  const rows = await sql.query<OpenBankRow>(
+    `select reference, provider, status, charge, credit,
+            coalesce(transfer_account, '') as transfer_account,
+            coalesce(transfer_bank, '') as transfer_bank,
+            coalesce(transfer_amount, 0) as transfer_amount,
+            coalesce(transfer_expires, '') as transfer_expires
+     from shop_deposits
+     where user_id = $1
+       and provider in ('flutterwave', 'payscribe')
+       and status in ('awaiting', 'pending_credit')
+       and coalesce(transfer_account, '') <> ''
+     order by updated_at desc
+     limit 1`,
+    [userId],
+  );
+  return rows[0] || null;
+}
+
+function checkoutFromRow(row: OpenBankRow) {
+  return {
+    phase: row.status === "pending_credit" ? "processing" : "awaiting",
+    account: row.transfer_account,
+    bank: row.transfer_bank,
+    transferAmount: Number(row.transfer_amount) > 0 ? Number(row.transfer_amount) : Number(row.charge) || 0,
+    charge: Number(row.charge) || 0,
+    error: "",
+  };
+}
+
+/** Confirms the signed-in customer's open bank transfer. The reference stays on the server. */
+export async function confirmCustomerCheckout() {
+  const { toCustomerConfirmation, CHECKOUT_EXPIRED } = await import("@/lib/payment-gateway");
+  const session = await readSession();
+  if (!session.userId) return toCustomerConfirmation({ error: "Sign in first.", phase: "failed" });
+  const row = await latestOpenBankDeposit(session.userId);
+  if (!row) return toCustomerConfirmation({ error: "No payment is waiting.", phase: "review" });
+  const result = row.provider === "payscribe"
+    ? await creditPayscribe(row.reference, "", "session")
+    : await creditFlutterwave(row.reference, "", "session");
+  if (result.credited || result.phase === "credited") return toCustomerConfirmation(result);
+  const view = row.provider === "payscribe"
+    ? await openPayscribeTransfer(row.reference)
+    : await openFlutterwaveTransfer(row.reference);
+  const expired = view.phase === "expired" || /\bexpired\b/i.test(`${result.message || ""} ${result.error || ""}`);
+  if (expired) {
+    return toCustomerConfirmation({
+      error: CHECKOUT_EXPIRED,
+      message: CHECKOUT_EXPIRED,
+      phase: "expired",
+      credited: false,
+      amount: view.transferAmount || result.amount,
+      balance: result.balance,
+      state: result.state,
+    });
+  }
+  return toCustomerConfirmation({
+    error: result.error,
+    message: result.message,
+    phase: result.phase,
+    credited: false,
+    amount: result.amount,
+    balance: result.balance,
+    bought: result.bought,
+    orderId: result.orderId,
+    state: result.state,
+  });
+}
+
+/** Restores the open bank transfer without sending the reference to the browser. */
+export async function openCustomerCheckout() {
+  const { toCustomerCheckout, CHECKOUT_EXPIRED } = await import("@/lib/payment-gateway");
+  const session = await readSession();
+  if (!session.userId) return toCustomerCheckout({ error: "Sign in first.", phase: "failed" });
+  const row = await latestOpenBankDeposit(session.userId);
+  if (!row) return toCustomerCheckout({ phase: "none" });
+  const { transferCustomerStatus } = await import("@/lib/flutterwave");
+  const { payscribeCustomerStatus } = await import("@/lib/payscribe");
+  const shown = row.provider === "payscribe"
+    ? payscribeCustomerStatus(row.status, row.transfer_expires || "")
+    : transferCustomerStatus(row.status, row.transfer_expires || "");
+  if (shown.phase !== "expired") return toCustomerCheckout(checkoutFromRow(row));
+  const confirmed = await confirmCustomerCheckout();
+  if (confirmed.credited) return toCustomerCheckout({ phase: "credited", transferAmount: confirmed.amount, error: "" });
+  if (confirmed.phase === "expired") return toCustomerCheckout({ phase: "expired", error: CHECKOUT_EXPIRED, transferAmount: confirmed.amount });
+  return toCustomerCheckout({ ...checkoutFromRow(row), phase: confirmed.phase === "processing" || confirmed.phase === "pending" || confirmed.phase === "delayed" ? "processing" : "awaiting" });
+}
+
+/** Cancels the open bank transfer after a provider check, so a late payment can still credit. */
+export async function cancelCustomerCheckout() {
+  const { toCustomerCheckout } = await import("@/lib/payment-gateway");
+  const session = await readSession();
+  if (!session.userId) return toCustomerCheckout({ error: "Sign in first.", phase: "failed" });
+  const row = await latestOpenBankDeposit(session.userId);
+  if (!row) return toCustomerCheckout({ phase: "cancelled" });
+  const confirmed = row.provider === "payscribe"
+    ? await creditPayscribe(row.reference, "", "session")
+    : await creditFlutterwave(row.reference, "", "session");
+  if (confirmed.credited || confirmed.phase === "credited") {
+    return toCustomerCheckout({ phase: "credited", transferAmount: confirmed.amount, error: "" });
+  }
+  const cancelled = row.provider === "payscribe"
+    ? await cancelPayscribeTransferForSession(row.reference)
+    : await cancelFlutterwaveTransferForSession(row.reference);
+  if (row.provider === "payscribe") {
+    const sql = await getSql();
+    await sql.query(
+      `update shop_deposits set open_slot = null, updated_at = now()
+       where reference = $1 and user_id = $2 and provider = 'payscribe' and status <> 'credited'`,
+      [row.reference, session.userId],
+    );
+  }
+  return toCustomerCheckout({
+    phase: cancelled.phase === "successful" ? "credited" : "cancelled",
+    error: "",
+    transferAmount: cancelled.transferAmount,
+  });
+}
+
 export async function startPayscribeTransfer(amount: number, productId = "") {
   const n = Math.round(amount);
   if (n < 100 || n > 500000) return payscribeTransferError("Amount must be between ₦100 and ₦500,000.");
@@ -2467,7 +2600,6 @@ export async function publicIntegrationStatus() {
     google: !!(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET),
     funding,
     flutterwave: false,
-    provider: active,
     release: String(process.env.RENDER_GIT_COMMIT || "").slice(0, 40),
   };
 }

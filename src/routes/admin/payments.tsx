@@ -25,6 +25,12 @@ type Row = {
   updatedAt?: string;
   createdAt?: string;
   provider?: string;
+  bank?: string;
+  account?: string;
+  accountName?: string;
+  note?: string;
+  expiresAt?: string;
+  gatewayRef?: string;
 };
 
 const PROVIDERS: { id: ProviderId; title: string; placeholder: string }[] = [
@@ -86,6 +92,7 @@ function Section({ provider, title, placeholder }: { provider: ProviderId; title
                 <p className="font-semibold">{row.customerName || "Customer"} · {row.email || "No email"}</p>
                 <p className="mt-1 break-all font-mono text-xs">{row.reference}</p>
                 {row.gatewayTxId ? <p className="break-all font-mono text-xs text-muted">Provider id {row.gatewayTxId}</p> : null}
+                {row.gatewayRef && row.gatewayRef !== row.reference ? <p className="break-all font-mono text-xs text-muted">Gateway reference {row.gatewayRef}</p> : null}
               </div>
               <div className="text-right">
                 <p className="font-semibold">{naira(row.credit || 0)} {row.currency || "NGN"}</p>
@@ -93,6 +100,15 @@ function Section({ provider, title, placeholder }: { provider: ProviderId; title
               </div>
             </div>
             <p className="mt-2 text-xs text-muted">Created {when(row.createdAt || row.updatedAt || "")}{row.paidAt ? ` · Verified ${when(row.paidAt)}` : ""}</p>
+            {row.bank || row.account || row.accountName || row.note || row.expiresAt ? (
+              <dl className="mt-2 space-y-1 text-xs text-muted">
+                {row.bank ? <div>Bank: <span className="font-semibold text-ink">{row.bank}</span></div> : null}
+                {row.account ? <div>Account number: <span className="font-mono font-semibold text-ink">{row.account}</span></div> : null}
+                {row.accountName ? <div>Account name: <span className="font-semibold text-ink">{row.accountName}</span></div> : null}
+                {row.note ? <div>Transfer note: <span className="font-semibold text-ink">{row.note}</span></div> : null}
+                {row.expiresAt ? <div>Expires: <span className="font-semibold text-ink">{row.expiresAt}</span></div> : null}
+              </dl>
+            ) : null}
             <p className="mt-1 text-xs text-muted">Wallet {row.status === "credited" ? "credited" : "not credited"}</p>
             {row.detail ? <p className="mt-2 text-sm text-muted">{row.detail}</p> : null}
             <Button className="mt-3" tone="soft" busy={busy === row.reference} onClick={() => verify(row.reference)}>Verify payment</Button>

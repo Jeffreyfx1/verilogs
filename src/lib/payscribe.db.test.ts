@@ -194,8 +194,11 @@ test("bank transfer stores only a returned account, hides it from another custom
     const hidden = await readPayscribeTransfer(opened.reference, "usr_other");
     assert.equal(hidden.account, "");
     const desk = await listPayscribePayments(opened.reference, "pending");
-    assert.equal(JSON.stringify(desk).includes("0123456789"), false);
-    assert.match(desk.rows.find((item) => item.reference === opened.reference)?.accountHint || "", /6789$/);
+    const found = desk.rows.find((item) => item.reference === opened.reference);
+    assert.equal(found?.account, "0123456789");
+    assert.equal(found?.bank, "Mock Bank");
+    assert.equal(found?.accountName, "VERILOGS");
+    assert.match(found?.expiresAt || "", /2026-12-20/);
     const cancelled = await cancelPayscribeTransfer(opened.reference, "usr_ps_bank");
     assert.equal(cancelled.phase, "cancelled");
     assert.equal(await balance("usr_ps_bank"), 0);
